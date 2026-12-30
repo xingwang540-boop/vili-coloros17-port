@@ -1,64 +1,9 @@
 #!/usr/bin/env python3
-"""Merge vili's exact brightness arrays from base FrameworkOverlayVili.apk and compile ViliFrameworkOverlay.apk."""
-import os
-import re
+"""Compile & sign static RRO overlay ViliFrameworkOverlay.apk with aapt2 + zipalign + apksigner."""
 import shutil
 import subprocess
 import sys
-import xml.etree.ElementTree as ET
 from pathlib import Path
-
-BRIGHTNESS_TAG_PREFIXES = (
-    "config_autoBrightness",
-    "config_screenBrightness",
-    "config_displayWhiteBalance",
-)
-
-
-def merge_brightness_from_apk(base_product: Path, out_xml: Path) -> None:
-    candidates = sorted(
-        list(base_product.rglob("*Framework*Vili*.apk"))
-        + list(base_product.rglob("*framework*vili*.apk"))
-    )
-    if not candidates:
-        print("  WARNING: No FrameworkOverlayVili APK found in base product; using baseline config.xml")
-        return
-
-    src_apk = candidates[0]
-    print(f"  Harvesting brightness arrays from: {src_apk}")
-    dec_dir = Path("/tmp/vili_fw_overlay_dec")
-    if dec_dir.exists():
-        shutil.rmtree(dec_dir)
-
-    subprocess.run(["apktool", "d", "-f", "-s", "-o", str(dec_dir), str(src_apk)], check=True)
-    # Find config.xml or arrays.xml under res/values*
-    merged_items = {}
-    for xml_path in sorted((dec_dir / "res" / "values").glob("*.xml")):
-        try:
-            tree = ET.parse(xml_path)
-            root = tree.getroot()
-        except Exception:
-            continue
-        for child in root:
-            nm = child.attrib.get("name", "")
-            if any(nm.startswith(p) for p in BRIGHTNESS_TAG_PREFIXES):
-                # Avoid importing conflicting screenBrightnessDoze if referencing missing private attrs
-                raw_xml = ET.tostring(child, encoding="unicode")
-                if "@android:" in raw_xml or "@*android:" in raw_xml:
-                    continue
-                merged_items[nm] = raw_xml
-
-    if not merged_items:
-        print("  WARNING: No brightness entries extracted from decoded FrameworkOverlayVili")
-        return
-
-    out_xml.write_text(
-        '<?xml version="1.0" encoding="utf-8"?>\n<resources>\n'
-        + "\n".join("    " + v.strip() for v in merged_items.values())
-        + "\n</resources>\n",
-        encoding="utf-8",
-    )
-    print(f"  Merged {len(merged_items)} vili brightness config item(s) -> {out_xml}")
 
 
 def build_apk(overlay_dir: Path, android_jar: Path, out_apk: Path) -> None:
@@ -141,17 +86,9 @@ def main() -> None:
     if len(sys.argv) != 5:
         raise SystemExit("Usage: build_vili_overlay.py <overlay_dir> <base_product_dir> <android_jar> <out_apk>")
     overlay_dir = Path(sys.argv[1])
-    base_product = Path(sys.argv[2])
     android_jar = Path(sys.argv[3])
     out_apk = Path(sys.argv[4])
-
-    # Copy overlay dir to temp so git working tree stays clean
-    work_ov = Path("/tmp/vili_overlay_src")
-    if work_ov.exists():
-        shutil.rmtree(work_ov)
-    shutil.copytree(overlay_dir, work_ov)
-    merge_brightness_from_apk(base_product, work_ov / "res" / "values" / "brightness_vili.xml")
-    build_apk(work_ov, android_jar, out_apk)
+    build_apk(overlay_dir, android_jar, out_apk)
 
 
 if __name__ == "__main__":
