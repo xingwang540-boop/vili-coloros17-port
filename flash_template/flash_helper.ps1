@@ -8,7 +8,9 @@ $ErrorActionPreference = "Continue"
 [Console]::OutputEncoding = [System.Text.Encoding]::UTF8
 $OutputEncoding = [System.Text.Encoding]::UTF8
 
-$fb = Join-Path $PSScriptRoot "platform-tools\fastboot.exe"
+$ptDir = Join-Path $PSScriptRoot "platform-tools"
+$env:PATH = "$ptDir;$env:PATH"
+$fb = Join-Path $ptDir "fastboot.exe"
 $imgDir = Join-Path $PSScriptRoot "images"
 
 function Pause-Exit([int]$code) {
@@ -89,7 +91,15 @@ Invoke-Step "[7/8] 刷入 vendor_boot_a..." @("flash", "vendor_boot_a", (Join-Pa
 Invoke-Step "[8/8] 刷入 super 系統分區 (約需 2~4 分鐘，千祈唔好拔線！)..." @("flash", "super", (Join-Path $imgDir "super.img"))
 
 if ($Mode -eq "Clean") {
-    Invoke-Step "正在格式化用戶資料 (userdata + metadata)..." @("-w")
+    Write-Host "正在格式化用戶資料 (userdata + metadata)..." -ForegroundColor Cyan
+    $wOut = ((& $fb -w 2>&1 | ForEach-Object { Write-Host "$_"; "$_" }) -join "`n")
+    if ($LASTEXITCODE -ne 0) {
+        Write-Host "fastboot -w 未能直接產生映像，改用安全清除 userdata + metadata (首次開機系統自動格式化)..." -ForegroundColor Yellow
+        Invoke-Step "清除 userdata..." @("erase", "userdata")
+        Invoke-Step "清除 metadata..." @("erase", "metadata")
+    } elseif ($wOut -notmatch "Erasing 'metadata'") {
+        Invoke-Step "清除 metadata (防止舊金鑰殘留)..." @("erase", "metadata")
+    }
 }
 
 Invoke-Step "全部完成！正在自動重新啟動手機..." @("reboot")
