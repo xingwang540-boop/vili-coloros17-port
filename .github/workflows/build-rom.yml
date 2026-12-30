@@ -145,8 +145,8 @@ jobs:
           (cd "$PKG" && find images extras platform-tools -maxdepth 2 -type f | sort | xargs sha256sum > BUILD_MANIFEST_SHA256.txt)
           cat "$PKG/BUILD_MANIFEST_SHA256.txt"
 
-          # Clean extracted trees to ensure plenty of space for split archive
-          rm -rf /work/donor /work/out /tmp/vili-cos17-build
+          # Clean extracted trees to ensure plenty of space for split archive (created under sudo)
+          sudo rm -rf /work/donor /work/out /tmp/vili-cos17-build
 
           # Compress as zstd-compressed tar split into <1900 MiB chunks (native bsdtar extraction on Windows 11!)
           mkdir -p /work/release_assets
