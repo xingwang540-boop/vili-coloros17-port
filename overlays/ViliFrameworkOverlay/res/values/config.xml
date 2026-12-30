@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Xiaomi 11T Pro (vili) 1080x2400 centered punch-hole cutout -->
+    <string name="config_mainBuiltInDisplayCutout" translatable="false">M 0,0 H -27 V 110 H 27 V 0 H 0 Z</string>
+    <string name="config_mainBuiltInDisplayCutoutRectApproximation" translatable="false">M 0,0 H -27 V 110 H 27 V 0 H 0 Z</string>
+    <bool name="config_fillMainBuiltInDisplayCutout">false</bool>
+
+    <!-- 120 Hz non-LTPO AMOLED refresh rate config -->
+    <integer name="config_defaultRefreshRate">0</integer>
+    <integer name="config_defaultPeakRefreshRate">120</integer>
+    <integer name="config_defaultRefreshRateInZone">120</integer>
+    <integer-array name="config_brightnessThresholdsOfPeakRefreshRate">
+        <item>74</item>
+    </integer-array>
+    <integer-array name="config_ambientThresholdsOfPeakRefreshRate">
+        <item>63</item>
+    </integer-array>
+
+    <!-- Side power-button capacitive fingerprint sensor (Goodix / FPC) -->
+    <bool name="config_is_powerbutton_fps">true</bool>
+    <array name="config_sfps_sensor_props">
+        <item>@array/config_sfps_sensor_props_0</item>
+    </array>
+    <array name="config_sfps_sensor_props_0">
+        <item>local:4630946545580055170</item>
+        <item>1080</item>
+        <item>915</item>
+        <item>200</item>
+    </array>
+
+    <!-- Full OPlus ColorDisplayService modes so ColorOS never throws Invalid colorMode -->
+    <integer-array name="config_availableColorModes">
+        <item>0</item><item>1</item><item>3</item>
+        <item>256</item><item>257</item><item>258</item><item>259</item><item>260</item>
+        <item>261</item><item>262</item><item>263</item><item>264</item><item>265</item>
+        <item>301</item><item>302</item><item>303</item><item>304</item>
+        <item>305</item><item>306</item><item>307</item><item>308</item>
+    </integer-array>
+    <bool name="config_setColorTransformAccelerated">true</bool>
+
+    <!-- Power & AOD behaviour matching Xiaomi SM8350 HALs -->
+    <bool name="config_dozeAlwaysOnDisplayAvailable">true</bool>
+    <bool name="config_supportLongPressPowerWhenNonInteractive">true</bool>
+</resources>

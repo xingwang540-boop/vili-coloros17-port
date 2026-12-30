@@ -1,0 +1,66 @@
+; Xiaomi 11T Pro (vili, SM8350) ColorOS 17 compatibility SELinux rules
+; Filtered dynamically by tools/filter_cil_rules.py before appending to product_sepolicy.cil
+; NEVER grant radio access to vendor_hal_factory_aidlservice or default_android_service!
+
+; Restore ion_device access dropped in Android 17 plat_sepolicy (needed by Adreno 660 libgsl.so & HALs on kernel 5.4)
+(allow gpu_sphal_domain ion_device (chr_file (ioctl read write getattr lock append map open watch watch_reads)))
+(allow appdomain ion_device (chr_file (ioctl read getattr lock map open watch watch_reads)))
+(allow system_server ion_device (chr_file (ioctl read getattr lock map open watch watch_reads)))
+(allow bootanim ion_device (chr_file (ioctl read write getattr lock append map open watch watch_reads)))
+(allow cameraserver ion_device (chr_file (ioctl read write getattr lock append map open watch watch_reads)))
+(allow mediaserver ion_device (chr_file (ioctl read getattr lock map open watch watch_reads)))
+(allow audioserver ion_device (chr_file (ioctl read getattr lock map open watch watch_reads)))
+(allow gpuservice ion_device (chr_file (ioctl read getattr lock map open watch watch_reads)))
+(allow zygote ion_device (chr_file (ioctl read getattr lock map open watch watch_reads)))
+(allow adbd ion_device (chr_file (ioctl read write getattr lock append map open watch watch_reads)))
+(allow shell ion_device (chr_file (ioctl read write getattr lock append map open watch watch_reads)))
+(allow dumpstate ion_device (chr_file (ioctl read getattr lock map open watch watch_reads)))
+(allow hal_audio ion_device (chr_file (ioctl read getattr lock map open watch watch_reads)))
+(allow hal_camera ion_device (chr_file (ioctl read write getattr lock append map open watch watch_reads)))
+(allow hal_fingerprint ion_device (chr_file (ioctl read getattr lock map open watch watch_reads)))
+(allow hal_face ion_device (chr_file (ioctl read getattr lock map open watch watch_reads)))
+(allow hal_codec2_server ion_device (chr_file (ioctl read getattr lock map open watch watch_reads)))
+(allow hal_codec2_client ion_device (chr_file (ioctl read getattr lock map open watch watch_reads)))
+(allow hal_omx_server ion_device (chr_file (ioctl read write getattr lock append map open watch watch_reads)))
+(allow hal_graphics_allocator ion_device (chr_file (ioctl read getattr lock map open watch watch_reads)))
+(allow hal_graphics_composer ion_device (chr_file (ioctl read getattr lock map open watch watch_reads)))
+(allow hal_keymaster ion_device (chr_file (ioctl read getattr lock map open watch watch_reads)))
+(allow hal_gatekeeper ion_device (chr_file (ioctl read getattr lock map open watch watch_reads)))
+(allow hal_neuralnetworks_server ion_device (chr_file (ioctl read getattr lock map open watch watch_reads)))
+(allow rs ion_device (chr_file (ioctl read getattr lock map open watch watch_reads)))
+(allow vendor_hal_gatekeeper_qti ion_device (chr_file (read write open ioctl getattr map)))
+(allow vendor_sensors ion_device (chr_file (read write open ioctl getattr map)))
+(allow hal_graphics_composer_default ion_device (chr_file (read write open ioctl getattr map)))
+(allow hal_graphics_allocator_default ion_device (chr_file (read write open ioctl getattr map)))
+(allow surfaceflinger ion_device (chr_file (read write open ioctl getattr map)))
+(allow hal_camera_default ion_device (chr_file (read write open ioctl getattr map)))
+
+; Allow init bind-mount of Xiaomi audio_policy_configuration.xml over my_product XML and hal_audio speaker f0 sysfs read
+(allow init system_file (file (mounton)))
+(allow hal_audio_default sysfs (file (read open getattr)))
+
+; Allow SystemUI/Launcher/apps to read oppo_fingerprint_prop and fingerprint HAL to read system_prop
+(allow domain oppo_fingerprint_prop (file (read getattr map open)))
+(allow hal_fingerprint_default system_prop (file (read getattr map open)))
+(allow zygote vendor_default_prop (file (read open getattr map)))
+(allow zygote oppo_fingerprint_prop (file (read open getattr map)))
+(allow zygote vendor_display_notch_prop (file (read open getattr map)))
+
+; Allow ColorOS priv_app_36 (Wallpapers / Theme editor) access to oppo_theme_data_file
+(allow priv_app_36 oppo_theme_data_file (dir (ioctl read getattr lock open watch watch_reads search)))
+(allow priv_app_36 oppo_theme_data_file (file (ioctl read getattr lock map open watch watch_reads)))
+(allow priv_app_36 oppo_theme_data_file (lnk_file (ioctl read getattr lock map open watch watch_reads)))
+
+; Hot-path AVC denial cleanup
+(allow cameraserver vendor_default_prop (file (read open getattr map)))
+(allow hal_camera_default system_prop (file (read open getattr map)))
+(allow vendor_hal_gnss_qti system_prop (file (read open getattr map)))
+(allow hal_sensors_default default_prop (file (read open getattr map)))
+(allow hal_secure_element_default vendor_nfc_vendor_data_file (dir (search open read getattr)))
+(allow ueventd vendor_firmware_data_file (dir (search open read getattr)))
+(allow system_server vendor_default_prop (file (read open getattr map)))
+(allow system_server vendor_system_prop (file (read open getattr map)))
+(allow oiface vendor_sysfs_kgsl (file (read open getattr)))
+(allow appdomain vendor_system_prop (file (read open getattr map)))
+(allow isolated_app vendor_system_prop (file (read open getattr map)))
+(allow init sysfs_fs_f2fs (file (setattr)))

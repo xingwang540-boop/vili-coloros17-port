@@ -1,0 +1,17 @@
+# Xiaomi 11T Pro (vili, SM8350) ColorOS 17 cross-vendor bring-up init script
+
+on post-fs
+    # Bind-mount Xiaomi SM8350 audio_policy_configuration.xml over OnePlus 13 my_product XML
+    mount none __AUDIO_POLICY_PATH__ /my_product/etc/audio_policy_configuration.xml bind
+
+on post-fs-data
+    # Force ColorOS biometric stack to use Xiaomi vili AIDL side capacitive fingerprint HAL
+    setprop vendor.fingerprint.aidl.support 1
+    setprop persist.vendor.fingerprint.sensor_type side
+    setprop persist.sys.block.fingerprint false
+
+on boot
+    # Fix 5-second power-button blocking IOplusProject binder lookup in lib_inputflingerEx.so
+    setprop persist.sys.saupwk_test true
+    setprop persist.sys.saupwk_en false
+    setprop persist.sys.pkwallet.support false

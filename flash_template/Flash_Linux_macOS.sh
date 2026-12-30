@@ -1,0 +1,33 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+DIR="$(cd "$(dirname "$0")" && pwd)"
+IMG="$DIR/images"
+WIPE="${1:-clean}"
+
+command -v fastboot >/dev/null || { echo "ERROR: fastboot not found in PATH"; exit 1; }
+for f in vbmeta.img vbmeta_system.img dtbo.img boot.img vendor_boot.img super.img; do
+    [ -f "$IMG/$f" ] || { echo "ERROR: missing $IMG/$f"; exit 1; }
+done
+
+echo "Waiting for Fastboot device..."
+fastboot wait-for-device
+PROD=$(fastboot getvar product 2>&1 | awk -F': ' '/^product:/{print $2}' | tr -d '\r\n ')
+echo "Detected product: $PROD"
+if [ "$PROD" != "vili" ]; then
+    echo "ABORT: Device is '$PROD', not 'vili'!"
+    exit 2
+fi
+
+fastboot set_active a
+fastboot --disable-verity --disable-verification flash vbmeta_a "$IMG/vbmeta.img"
+fastboot --disable-verity --disable-verification flash vbmeta_system_a "$IMG/vbmeta_system.img"
+fastboot flash dtbo_a "$IMG/dtbo.img"
+fastboot flash boot_a "$IMG/boot.img"
+fastboot flash vendor_boot_a "$IMG/vendor_boot.img"
+fastboot flash super "$IMG/super.img"
+if [ "$WIPE" != "keep" ]; then
+    fastboot -w
+fi
+fastboot reboot
+echo "Done! First boot takes ~3-5 minutes."

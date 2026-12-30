@@ -1,0 +1,149 @@
+name: Build Xiaomi 11T Pro (vili) ColorOS 17 ROM
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-rom:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 180
+
+    steps:
+      - name: Maximize free disk space
+        run: |
+          df -h
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache /usr/local/share/boost /usr/local/aws-cli || true
+          docker system prune -af || true
+          df -h
+          FREE_GB=$(df -BG --output=avail / | tail -n1 | tr -d 'G ')
+          echo "Available root disk: ${FREE_GB} GiB"
+          [ "$FREE_GB" -ge 55 ] || { echo "ERROR: Less than 55 GiB free!"; exit 1; }
+
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install build dependencies and Android tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq \
+            erofs-utils android-sdk-libsparse-utils attr libcap2-bin \
+            openjdk-21-jdk-headless qemu-user-static \
+            zstd p7zip-full jq curl unzip python3 python3-pip rsync \
+            aapt zipalign apksigner apktool
+          # Install uv + fishing-agents/oplus-ota + cryptography/httpx
+          curl -LsSf https://astral.sh/uv/install.sh | sh
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          python3 -m pip install --break-system-packages -q "git+https://github.com/fishing-agents/oplus-ota"
+
+          # Fetch lpmake, lpunpack, simg2img, and aapt2 from toraidl/coloros_port otatools (reliable Linux x86_64 binaries)
+          mkdir -p /opt/otatools/bin /opt/otatools/lib64
+          for b in lpmake lpunpack simg2img img2simg aapt2; do
+            curl -fsSL "https://raw.githubusercontent.com/toraidl/coloros_port/HEAD/otatools/bin/$b" -o "/opt/otatools/bin/$b"
+            chmod +x "/opt/otatools/bin/$b"
+          done
+          # Fetch shared libs required by otatools binaries
+          git clone --depth=1 --filter=blob:none --sparse https://github.com/toraidl/coloros_port.git /tmp/cos_otatools
+          git -C /tmp/cos_otatools sparse-checkout set otatools/lib64
+          cp -a /tmp/cos_otatools/otatools/lib64/* /opt/otatools/lib64/
+          rm -rf /tmp/cos_otatools
+          echo "/opt/otatools/lib64" | sudo tee /etc/ld.so.conf.d/otatools.conf >/dev/null
+          sudo ldconfig
+          echo "/opt/otatools/bin" >> "$GITHUB_PATH"
+
+          # Install payload-dumper-go latest release
+          PDG_URL=$(curl -fsSL https://api.github.com/repos/ssut/payload-dumper-go/releases/latest \
+            | jq -r '.assets[] | select(.name | test("linux_amd64\\.tar\\.gz$")) | .browser_download_url' | head -n1)
+          curl -fsSL "$PDG_URL" | sudo tar -xz -C /usr/local/bin payload-dumper-go
+          sudo chmod +x /usr/local/bin/payload-dumper-go
+
+          # Download minimal android.jar (API 35/36) for RRO compilation via aapt2
+          mkdir -p /opt/android-sdk
+          curl -fsSL "https://github.com/Sable/android-platforms/raw/master/android-35/android.jar" -o /opt/android-sdk/android.jar
+
+          echo "=== Tool versions ==="
+          /opt/otatools/bin/lpmake --help 2>&1 | head -n3 || true
+          mkfs.erofs --version 2>&1 | head -n2 || true
+          fsck.erofs --version 2>&1 | head -n2 || true
+          payload-dumper-go -h 2>&1 | head -n2 || true
+          aapt2 version || /opt/otatools/bin/aapt2 version || true
+          apktool --version || true
+          ls -lh /opt/android-sdk/android.jar
+
+      - name: Download & verify vili base images from base-inputs-v1
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sudo mkdir -p /work/base/img
+          sudo chown -R "$USER:$USER" /work
+          mkdir -p /tmp/base_dl
+          gh release download base-inputs-v1 --repo "${{ github.repository }}" --dir /tmp/base_dl
+          cat /tmp/base_dl/vili_base.tar.zst.part-* | tar --zstd -xf - -C /work/base/img
+          rm -rf /tmp/base_dl
+          (cd /work/base/img && sha256sum -c SHA256SUMS.txt)
+          ls -lh /work/base/img
+
+      - name: Download & extract OnePlus 13 ColorOS 17 (PJZ110) donor OTA
+        run: |
+          python3 tools/download_donor.py /work
+          df -h
+
+      - name: Build & verify ColorOS 17 ROM + Virtual A/B super.img
+        run: |
+          sudo env "PATH=/opt/otatools/bin:$PATH" "LD_LIBRARY_PATH=/opt/otatools/lib64" \
+            bash tools/build_rom.sh /work "$PWD" /opt/android-sdk/android.jar
+          df -h
+
+      - name: Assemble One-Click Flash Package and publish v1.0.0 release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          PKG="/work/ROM_成品_一鍵刷機包"
+          rm -rf "$PKG"
+          mkdir -p "$PKG/images" "$PKG/extras"
+
+          # Copy flashable images (ONLY safe partitions + super!)
+          cp /work/base/img/boot.img "$PKG/images/"
+          cp /work/base/img/vendor_boot.img "$PKG/images/"
+          cp /work/base/img/dtbo.img "$PKG/images/"
+          cp /work/base/img/vbmeta.img "$PKG/images/"
+          cp /work/base/img/vbmeta_system.img "$PKG/images/"
+          cp /work/out/super.img "$PKG/images/"
+
+          # Copy extras
+          cp /work/base/img/SukiSU_Nova.apk "$PKG/extras/"
+          cp /work/donor/donor_meta.txt "$PKG/extras/DONOR_INFO.txt" || true
+
+          # Copy dummy-proof flash scripts & guide
+          cp flash_template/* "$PKG/"
+          chmod +x "$PKG/Flash_Linux_macOS.sh"
+          # Ensure Windows CRLF on .bat files
+          sed -i 's/\r$//' "$PKG"/*.bat
+          sed -i 's/$/\r/' "$PKG"/*.bat
+
+          # Bundle official Windows platform-tools (fastboot.exe + DLLs)
+          curl -fsSL "https://dl.google.com/android/repository/platform-tools-latest-windows.zip" -o /tmp/pt-win.zip
+          unzip -q /tmp/pt-win.zip -d "$PKG"
+          rm -f /tmp/pt-win.zip
+
+          # Write SHA-256 manifest for local verification after download
+          (cd "$PKG" && find images extras platform-tools -maxdepth 2 -type f | sort | xargs sha256sum > BUILD_MANIFEST_SHA256.txt)
+          cat "$PKG/BUILD_MANIFEST_SHA256.txt"
+
+          # Clean extracted trees to ensure plenty of space for split archive
+          rm -rf /work/donor /work/out /tmp/vili-cos17-build
+
+          # Compress as zstd-compressed tar split into <1900 MiB chunks (native bsdtar extraction on Windows 11!)
+          mkdir -p /work/release_assets
+          tar -C /work -cf - "ROM_成品_一鍵刷機包" | zstd -T0 -3 | split -b 1900M -d -a 2 - "/work/release_assets/ColorOS17-vili-SukiSU-v1.0.tar.zst.part-"
+          (cd /work/release_assets && sha256sum ColorOS17-vili-SukiSU-v1.0.tar.zst.part-* > RELEASE_PARTS_SHA256.txt)
+          ls -lh /work/release_assets
+
+          # Replace release v1.0.0 cleanly and upload all split chunks
+          gh release delete v1.0.0 --repo "${{ github.repository }}" --yes --cleanup-tag || true
+          gh release create v1.0.0 /work/release_assets/* \
+            --repo "${{ github.repository }}" \
+            --title "Xiaomi 11T Pro (vili) ColorOS 17 + SukiSU Nova v1.0.0" \
+            --notes "One-click fastboot package built from OnePlus 13 PJZ110 ColorOS 17 (Android 17 / SDK 37) + Xiaomi 11T Pro vili SDK 37 vendor + SukiSU Nova 5.4.302 kernel."

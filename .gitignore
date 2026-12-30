@@ -1,0 +1,9 @@
+base_staging/
+base_upload/
+ROM_成品_一鍵刷機包/
+*.tar.zst*
+*.img
+*.7z*
+*.zip
+__pycache__/
+*.pyc

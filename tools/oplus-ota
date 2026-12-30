@@ -1,0 +1,425 @@
+#!/usr/bin/env python3
+# -*- coding: utf-8 -*-
+"""oplus-ota - download OPPO / OnePlus / realme full OTA packages.
+
+Why this exists
+---------------
+The BBK OTA frontends (component-ota-cn.allawntech.com, component-ota-eu.allawnos.com,
+...) hand out signed links that are time limited (~30-60 min) and refuse plain
+requests with {"body":null,"errMsg":"2306"}. A HEAD request that identifies itself
+as the system updater -- header "userId: oplus-ota|16002018" -- gets a 302 to the
+real CDN object (gauss-*.allawnfs.com). That CDN breaks on HTTP/2, so every fetch
+here uses `curl --http1.1`.
+
+The downloadCheck link itself never expires: it can be re-resolved at any moment,
+so interrupted downloads are resumed with a fresh redirect.
+
+Usage
+-----
+    oplus-ota '<downloadCheck or direct .zip URL>'        # download to cwd
+    oplus-ota -d ~/Documents/op13ts/T '<URL>'
+    oplus-ota -i '<URL>'                                  # just show what it is
+    oplus-ota -j 16 -o my_name.zip '<URL>'                # 16 streams, fixed name
+
+Exit codes: 0 ok, 1 failure, 2 checksum mismatch, 130 interrupted.
+"""
+
+import argparse
+import hashlib
+import os
+import queue
+import re
+import struct
+import subprocess
+import sys
+import threading
+import time
+import urllib.error
+import urllib.request
+import zlib
+
+__version__ = "1.0.0"
+
+UA = "Dalvik/2.1.0 (Linux; Android 16)"
+OTA_HEADERS = {
+    "User-Agent": UA,
+    "userId": "oplus-ota|16002018",
+    "Accept": "*/*",
+    "Accept-Encoding": "identity",
+}
+SEG_SIZE = 48 * 1024 * 1024
+
+
+# ---------------------------------------------------------------- http helpers
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+_OPENER = urllib.request.build_opener(_NoRedirect)
+
+
+def http_head(url, headers=None, timeout=60):
+    """HEAD without following redirects -> (status, headers)."""
+    req = urllib.request.Request(url, method="HEAD", headers=headers or {})
+    try:
+        r = _OPENER.open(req, timeout=timeout)
+        return r.status, r.headers
+    except urllib.error.HTTPError as e:
+        return e.code, e.headers
+
+
+def http_range(url, start, end, timeout=60):
+    req = urllib.request.Request(
+        url,
+        headers={"Range": "bytes=%d-%d" % (start, end), "User-Agent": UA},
+    )
+    with urllib.request.urlopen(req, timeout=timeout) as r:
+        return r.read()
+
+
+class Source(object):
+    """A resolvable OTA download source (redirect chain cached, refreshed on demand)."""
+
+    def __init__(self, url):
+        self.check_url = url
+        self.is_check = "downloadCheck" in url
+        self._lock = threading.Lock()
+        self._direct = None
+
+    def direct(self, force=False):
+        if not self.is_check:
+            return self.check_url
+        with self._lock:
+            if force or not self._direct:
+                code, hdrs = http_head(self.check_url, OTA_HEADERS)
+                loc = hdrs.get("location") if hdrs else None
+                if not loc:
+                    raise RuntimeError(
+                        "cannot resolve OTA link (HTTP %s) - the downloadCheck link is "
+                        "invalid, region locked or was never valid" % code
+                    )
+                self._direct = loc
+            return self._direct
+
+
+# ------------------------------------------------------------- zip / ota probe
+def _zip_entries(url):
+    """List the (few) entries of a signed OTA zip using range requests."""
+    _, hdrs = http_head(url, {"User-Agent": UA})
+    size = int(hdrs.get("Content-Length") or 0)
+    if not size:
+        raise RuntimeError("no Content-Length from CDN")
+
+    tail = http_range(url, max(0, size - 70000), size - 1)
+    eocd = tail.rfind(b"PK\x05\x06")
+    if eocd < 0:
+        raise RuntimeError("not a zip")
+
+    n, cd_size, cd_off = struct.unpack("<HII", tail[eocd + 10:eocd + 20])
+    if cd_off == 0xFFFFFFFF or n == 0xFFFF:  # zip64
+        j = tail.rfind(b"PK\x06\x06")
+        if j < 0:
+            raise RuntimeError("broken zip64 eocd")
+        n, cd_size, cd_off = struct.unpack("<QQQ", tail[j + 32:j + 56])
+
+    cd = http_range(url, cd_off, cd_off + cd_size - 1)
+    entries, p = [], 0
+    while p < len(cd) and cd[p:p + 4] == b"PK\x01\x02":
+        method, = struct.unpack("<H", cd[p + 10:p + 12])
+        csize, usize = struct.unpack("<II", cd[p + 20:p + 28])
+        nlen, elen, clen = struct.unpack("<HHH", cd[p + 28:p + 34])
+        lho, = struct.unpack("<I", cd[p + 42:p + 46])
+        name = cd[p + 46:p + 46 + nlen].decode("utf-8", "replace")
+        extra = cd[p + 46 + nlen:p + 46 + nlen + elen]
+        q = 0
+        while q + 4 <= len(extra):
+            hid, hsz = struct.unpack("<HH", extra[q:q + 4])
+            if hid == 1:
+                vals, k = extra[q + 4:q + 4 + hsz], 0
+                if usize == 0xFFFFFFFF:
+                    usize, = struct.unpack("<Q", vals[k:k + 8]); k += 8
+                if csize == 0xFFFFFFFF:
+                    csize, = struct.unpack("<Q", vals[k:k + 8]); k += 8
+                if lho == 0xFFFFFFFF:
+                    lho, = struct.unpack("<Q", vals[k:k + 8]); k += 8
+            q += 4 + hsz
+        entries.append((name, method, csize, usize, lho))
+        p += 46 + nlen + elen + clen
+
+    def read(name):
+        for (nm, method, csize, usize, lho) in entries:
+            if nm == name:
+                hdr = http_range(url, lho, lho + 29)
+                nlen2, elen2 = struct.unpack("<HH", hdr[26:30])
+                start = lho + 30 + nlen2 + elen2
+                data = http_range(url, start, start + csize - 1)
+                if method == 8:
+                    data = zlib.decompress(data, -15)
+                return data
+        return None
+
+    return entries, read, size
+
+
+def probe_ota(url):
+    """Return dict with size/md5/identity of the OTA zip, or raise."""
+    _, hdrs = http_head(url, {"User-Agent": UA})
+    size = int(hdrs.get("Content-Length") or 0)
+    md5 = hdrs.get("x-amz-meta-filemd5")
+    info = {"size": size, "md5": md5, "ota_id": None, "product": None,
+            "version": None, "device": None, "android": None, "patch": None,
+            "entries": None}
+    try:
+        entries, read, _ = _zip_entries(url)
+        info["entries"] = entries
+        raw = read("META-INF/com/android/metadata")
+        if raw:
+            for line in raw.decode("utf-8", "replace").splitlines():
+                if "=" not in line:
+                    continue
+                k, v = line.split("=", 1)
+                v = v.strip()
+                if k == "ota_version":
+                    info["ota_id"] = v
+                elif k == "product_name":
+                    info["product"] = v
+                elif k == "version_name":
+                    info["version"] = v
+                elif k == "pre-device":
+                    info["device"] = v
+                elif k == "android_version":
+                    info["android"] = v
+                elif k == "security_patch":
+                    info["patch"] = v
+    except Exception:
+        pass
+    return info
+
+
+def auto_name(info):
+    ver = (info.get("version") or "").replace(" ", "_")
+    prod = info.get("product")
+    ota_id = info.get("ota_id")
+    if ver and ota_id:
+        return "%s_full_ota_%s.zip" % (ver, ota_id)
+    if prod and ota_id:
+        return "%s_full_ota_%s.zip" % (prod, ota_id)
+    return None
+
+
+# ------------------------------------------------------------------- downloader
+def human(n):
+    for unit in ("B", "KiB", "MiB", "GiB", "TiB"):
+        if n < 1024 or unit == "TiB":
+            return "%.2f %s" % (n, unit)
+        n /= 1024.0
+
+
+def download(src, size, final_path, workers=10, seg_size=SEG_SIZE, quiet=False):
+    parts_dir = final_path + ".parts"
+    os.makedirs(parts_dir, exist_ok=True)
+    nsegs = (size + seg_size - 1) // seg_size
+
+    def bounds(i):
+        s = i * seg_size
+        return s, min(s + seg_size, size) - 1
+
+    def part(i):
+        return os.path.join(parts_dir, "part_%05d" % i)
+
+    def have(i):
+        p = part(i)
+        s, e = bounds(i)
+        return os.path.exists(p) and os.path.getsize(p) == e - s + 1
+
+    todo = [i for i in range(nsegs) if not have(i)]
+    if not todo:
+        if not quiet:
+            print("all segments already on disk")
+    q = queue.Queue()
+    for i in todo:
+        q.put(i)
+
+    state = {"ok": 0, "fail": [], "bytes": sum(bounds(i)[1] - bounds(i)[0] + 1
+                                               for i in range(nsegs) if have(i))}
+    lock = threading.Lock()
+    stop = threading.Event()
+
+    def worker():
+        while not stop.is_set():
+            try:
+                i = q.get_nowait()
+            except queue.Empty:
+                return
+            s, e = bounds(i)
+            want = e - s + 1
+            tmp = part(i) + ".tmp"
+            ok = False
+            for attempt in range(6):
+                if stop.is_set():
+                    return
+                try:
+                    url = src.direct(force=attempt > 0)
+                except Exception:
+                    time.sleep(2)
+                    continue
+                if os.path.exists(tmp):
+                    os.remove(tmp)
+                r = subprocess.run(
+                    ["curl", "--http1.1", "-sS", "-L", "--max-time", "1800",
+                     "-r", "%d-%d" % (s, e), "-o", tmp,
+                     "-H", "User-Agent: " + UA, "-H", "Accept: */*", url],
+                    capture_output=True, text=True)
+                if os.path.exists(tmp) and os.path.getsize(tmp) == want:
+                    os.replace(tmp, part(i))
+                    ok = True
+                    break
+                if os.path.exists(tmp):
+                    os.remove(tmp)
+                time.sleep(1 + attempt)
+            with lock:
+                if ok:
+                    state["ok"] += 1
+                    state["bytes"] += want
+                else:
+                    state["fail"].append(i)
+
+    def reporter():
+        last = -1
+        t0 = time.time()
+        while not stop.is_set():
+            with lock:
+                done, total, fails = state["ok"], len(todo), len(state["fail"])
+                nbytes = state["bytes"]
+            pct = 100.0 * nbytes / size if size else 0
+            speed = nbytes / max(1e-6, time.time() - t0)
+            line = "%s / %s  %5.1f%%  %s/s  segs %d/%d%s" % (
+                human(nbytes), human(size), pct, human(speed), done, total,
+                ("  fails=%d" % fails) if fails else "")
+            if quiet:
+                pass
+            elif sys.stdout.isatty():
+                sys.stdout.write("\r\033[K" + line)
+                sys.stdout.flush()
+            elif int(pct) // 10 != last:
+                last = int(pct) // 10
+                print(line, flush=True)
+            stop.wait(5)
+
+    th = [threading.Thread(target=worker, daemon=True) for _ in range(workers)]
+    rep = threading.Thread(target=reporter, daemon=True)
+    rep.start()
+    for t in th:
+        t.start()
+    try:
+        for t in th:
+            while t.is_alive():
+                t.join(0.5)
+    except KeyboardInterrupt:
+        stop.set()
+        print("\ninterrupted - partial data kept in %s" % parts_dir)
+        raise SystemExit(130)
+    stop.set()
+    rep.join(1)
+    if sys.stdout.isatty() and not quiet:
+        sys.stdout.write("\n")
+
+    missing = [i for i in range(nsegs) if not have(i)]
+    if missing:
+        print("failed segments: %s" % missing[:20], file=sys.stderr)
+        return False
+
+    tmp_final = final_path + ".assembling"
+    h = hashlib.md5()
+    with open(tmp_final, "wb") as out:
+        for i in range(nsegs):
+            with open(part(i), "rb") as f:
+                while True:
+                    b = f.read(1 << 20)
+                    if not b:
+                        break
+                    out.write(b)
+                    h.update(b)
+    os.replace(tmp_final, final_path)
+    for i in range(nsegs):
+        os.remove(part(i))
+    os.rmdir(parts_dir)
+    return h.hexdigest()
+
+
+def main(argv=None):
+    ap = argparse.ArgumentParser(
+        prog="oplus-ota",
+        description="Download OPPO/OnePlus/realme full OTA packages from "
+                    "downloadCheck links (BBK OTA servers).")
+    ap.add_argument("url", help="downloadCheck URL or a direct .zip URL")
+    ap.add_argument("-d", "--dir", default=".", help="output directory (default: .)")
+    ap.add_argument("-o", "--name", help="output file name (default: auto from OTA metadata)")
+    ap.add_argument("-j", "--jobs", type=int, default=10, help="parallel streams (default: 10)")
+    ap.add_argument("-i", "--info", action="store_true", help="only print what the link is")
+    ap.add_argument("-q", "--quiet", action="store_true", help="less output")
+    ap.add_argument("-V", "--version", action="version",
+                    version="oplus-ota %s" % __version__)
+    args = ap.parse_args(argv)
+
+    src = Source(args.url)
+    try:
+        direct = src.direct()
+    except Exception as e:
+        print("error: %s" % e, file=sys.stderr)
+        return 1
+
+    info = probe_ota(direct)
+    size = info["size"]
+    if not size:
+        print("error: CDN did not report a size", file=sys.stderr)
+        return 1
+
+    if not args.quiet:
+        print("resolved: %s" % direct.split("?")[0])
+        print("size:     %s (%d bytes)" % (human(size), size))
+        if info["md5"]:
+            print("md5:      %s (from CDN)" % info["md5"])
+        if info["ota_id"]:
+            print("ota-id:   %s" % info["ota_id"])
+        if info["version"]:
+            print("version:  %s" % info["version"])
+        if info["product"] or info["device"]:
+            print("device:   %s %s" % (info["product"] or "?", info["device"] or ""))
+        if info["android"]:
+            print("android:  %s   patch %s" % (info["android"], info["patch"] or "?"))
+        print()
+
+    if args.info:
+        return 0
+
+    os.makedirs(args.dir, exist_ok=True)
+    name = args.name or auto_name(info) or os.path.basename(direct.split("?")[0])
+    final_path = os.path.join(os.path.expanduser(args.dir), name)
+
+    if os.path.exists(final_path) and os.path.getsize(final_path) == size:
+        print("already downloaded: %s" % final_path)
+        return 0
+
+    if not args.quiet:
+        print("saving to: %s" % final_path)
+
+    got = download(src, size, final_path, workers=args.jobs, quiet=args.quiet)
+    if got is False:
+        return 1
+
+    if info["md5"] and got != info["md5"]:
+        print("md5 mismatch: got %s, expected %s" % (got, info["md5"]), file=sys.stderr)
+        print("file kept as %s" % final_path, file=sys.stderr)
+        return 2
+    print("done: %s (%s)%s" % (final_path, human(size),
+                               ", md5 ok" if info["md5"] else ""))
+    return 0
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except KeyboardInterrupt:
+        sys.exit(130)
