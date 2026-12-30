@@ -79,6 +79,9 @@ def build_apk(overlay_dir: Path, android_jar: Path, out_apk: Path) -> None:
         ],
         check=True,
     )
+    # apksigner writes a .idsig v4 signature sidecar file alongside out_apk; remove it so product/ stays spotless
+    idsig = Path(str(out_apk) + ".idsig")
+    idsig.unlink(missing_ok=True)
     print(f"Built signed static RRO overlay: {out_apk} ({out_apk.stat().st_size:,} bytes)")
 
 
