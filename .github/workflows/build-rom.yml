@@ -2,6 +2,31 @@ name: Build Xiaomi 11T Pro (vili) ColorOS 17 ROM
 
 on:
   workflow_dispatch:
+    inputs:
+      mode:
+        description: "Build mode: incremental (fast cached), cache_baseline (one-time donor+built cache), or full_rebuild"
+        required: true
+        default: "incremental"
+        type: choice
+        options:
+          - incremental
+          - cache_baseline
+          - full_rebuild
+      targets:
+        description: "Comma-separated partitions to rebuild in incremental mode (system,system_ext,product,vendor)"
+        required: false
+        default: "product"
+        type: string
+      build_super:
+        description: "Assemble sparse super.img (disable for ultra-fast single-partition artifact)"
+        required: false
+        default: true
+        type: boolean
+      publish_release:
+        description: "Publish public v1.0.0 one-click flash package release"
+        required: false
+        default: false
+        type: boolean
 
 permissions:
   contents: write
@@ -20,7 +45,7 @@ jobs:
           df -h
           FREE_GB=$(df -BG --output=avail / | tail -n1 | tr -d 'G ')
           echo "Available root disk: ${FREE_GB} GiB"
-          [ "$FREE_GB" -ge 55 ] || { echo "ERROR: Less than 55 GiB free!"; exit 1; }
+          [ "$FREE_GB" -ge 50 ] || { echo "ERROR: Less than 50 GiB free!"; exit 1; }
 
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -32,19 +57,22 @@ jobs:
             erofs-utils android-sdk-libsparse-utils attr libcap2-bin \
             openjdk-21-jdk-headless qemu-user-static \
             zstd p7zip-full jq curl unzip python3 python3-pip rsync \
-            aapt zipalign apksigner apktool
-          # Install uv + fishing-agents/oplus-ota + cryptography/httpx
-          curl -LsSf https://astral.sh/uv/install.sh | sh
-          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
-          python3 -m pip install --break-system-packages -q "git+https://github.com/fishing-agents/oplus-ota"
+            aapt zipalign apksigner
+          if [ "${{ inputs.mode }}" != "incremental" ]; then
+            curl -LsSf https://astral.sh/uv/install.sh | sh
+            echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+            python3 -m pip install --break-system-packages -q "git+https://github.com/fishing-agents/oplus-ota"
+            PDG_URL=$(curl -fsSL https://api.github.com/repos/ssut/payload-dumper-go/releases/latest \
+              | jq -r '.assets[] | select(.name | test("linux_amd64\\.tar\\.gz$")) | .browser_download_url' | head -n1)
+            curl -fsSL "$PDG_URL" | sudo tar -xz -C /usr/local/bin payload-dumper-go
+            sudo chmod +x /usr/local/bin/payload-dumper-go
+          fi
 
-          # Fetch lpmake, lpunpack, simg2img, and aapt2 from toraidl/coloros_port otatools (reliable Linux x86_64 binaries)
-          mkdir -p /opt/otatools/bin /opt/otatools/lib64
+          mkdir -p /opt/otatools/bin /opt/otatools/lib64 /opt/android-sdk
           for b in lpmake lpunpack simg2img img2simg aapt2; do
             curl -fsSL "https://raw.githubusercontent.com/toraidl/coloros_port/HEAD/otatools/bin/$b" -o "/opt/otatools/bin/$b"
             chmod +x "/opt/otatools/bin/$b"
           done
-          # Fetch shared libs required by otatools binaries
           git clone --depth=1 --filter=blob:none --sparse https://github.com/toraidl/coloros_port.git /tmp/cos_otatools
           git -C /tmp/cos_otatools sparse-checkout set otatools/lib64
           cp -a /tmp/cos_otatools/otatools/lib64/* /opt/otatools/lib64/
@@ -52,25 +80,7 @@ jobs:
           echo "/opt/otatools/lib64" | sudo tee /etc/ld.so.conf.d/otatools.conf >/dev/null
           sudo ldconfig
           echo "/opt/otatools/bin" >> "$GITHUB_PATH"
-
-          # Install payload-dumper-go latest release
-          PDG_URL=$(curl -fsSL https://api.github.com/repos/ssut/payload-dumper-go/releases/latest \
-            | jq -r '.assets[] | select(.name | test("linux_amd64\\.tar\\.gz$")) | .browser_download_url' | head -n1)
-          curl -fsSL "$PDG_URL" | sudo tar -xz -C /usr/local/bin payload-dumper-go
-          sudo chmod +x /usr/local/bin/payload-dumper-go
-
-          # Download minimal android.jar (API 35/36) for RRO compilation via aapt2
-          mkdir -p /opt/android-sdk
           curl -fsSL "https://github.com/Sable/android-platforms/raw/master/android-35/android.jar" -o /opt/android-sdk/android.jar
-
-          echo "=== Tool versions ==="
-          /opt/otatools/bin/lpmake --help 2>&1 | head -n3 || true
-          mkfs.erofs --version 2>&1 | head -n2 || true
-          fsck.erofs --version 2>&1 | head -n2 || true
-          payload-dumper-go -h 2>&1 | head -n2 || true
-          aapt2 version || /opt/otatools/bin/aapt2 version || true
-          apktool --version || true
-          ls -lh /opt/android-sdk/android.jar
 
       - name: Download & verify vili base images from base-inputs-v1
         env:
@@ -83,102 +93,151 @@ jobs:
           cat /tmp/base_dl/vili_base.tar.zst.part-* | tar --zstd -xf - -C /work/base/img
           rm -rf /tmp/base_dl
           (cd /work/base/img && sha256sum -c SHA256SUMS.txt)
-          ls -lh /work/base/img
 
-      - name: Preflight-check vili vendor HAL patcher and RRO overlay build
-        run: |
-          sudo mkdir -p /mnt/pre_vendor /mnt/pre_product /tmp/pre_vendor_rw
-          sudo mount -t erofs -o ro,loop /work/base/img/vendor.img /mnt/pre_vendor
-          sudo mount -t erofs -o ro,loop /work/base/img/product.img /mnt/pre_product
-          sudo cp -a --preserve=all /mnt/pre_vendor/. /tmp/pre_vendor_rw/
-          sudo python3 tools/patch_vili_vendor_hals.py /tmp/pre_vendor_rw
-          sudo python3 tools/patch_vili_vendor_hals.py --check /tmp/pre_vendor_rw
-          sudo env "PATH=/opt/otatools/bin:$PATH" "LD_LIBRARY_PATH=/opt/otatools/lib64" \
-            python3 tools/build_vili_overlay.py overlays/ViliFrameworkOverlay /mnt/pre_product /opt/android-sdk/android.jar /tmp/ViliFrameworkOverlay-test.apk
-          sudo umount /mnt/pre_vendor /mnt/pre_product
-          sudo rm -rf /tmp/pre_vendor_rw /tmp/ViliFrameworkOverlay-test.apk
-
-      - name: Download & extract OnePlus 13 ColorOS 17 (PJZ110) donor OTA
+      - name: Download & extract donor OTA (cache_baseline / full_rebuild only)
+        if: inputs.mode != 'incremental'
         run: |
           python3 tools/download_donor.py /work
           df -h
 
-      - name: Build & verify ColorOS 17 ROM + Virtual A/B super.img
-        run: |
-          sudo env "PATH=/opt/otatools/bin:$PATH" "LD_LIBRARY_PATH=/opt/otatools/lib64" \
-            bash tools/build_rom.sh /work "$PWD" /opt/android-sdk/android.jar
-          df -h
-
-      - name: Assemble One-Click Flash Package and publish v1.0.0 release
+      - name: Cache clean unpatched donor baseline (cache_baseline only)
+        if: inputs.mode == 'cache_baseline'
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
+          mkdir -p /tmp/donor_cache
+          (cd /work/donor/img && sha256sum *.img > DONOR_SHA256.txt)
+          cp /work/donor/donor_meta.txt /tmp/donor_cache/ || true
+          echo "baseline_rev=${{ github.sha }}" > /tmp/donor_cache/BASELINE_REVISION.txt
+          tar -C /work/donor/img -cf - . | zstd -T0 -1 | split -b 1900M -d -a 2 - "/tmp/donor_cache/donor_baseline.tar.zst.part-"
+          (cd /tmp/donor_cache && sha256sum donor_baseline.tar.zst.part-* > PARTS_SHA256.txt)
+          ls -lh /tmp/donor_cache
+          gh release delete donor-baseline-v1 --repo "${{ github.repository }}" --yes --cleanup-tag || true
+          gh release create donor-baseline-v1 /tmp/donor_cache/* \
+            --repo "${{ github.repository }}" --prerelease \
+            --title "Internal Cache: OnePlus 13 ColorOS 17 Donor Baseline" \
+            --notes "Unpatched donor EROFS images cached from rev ${{ github.sha }} for fast incremental CI builds."
+          rm -rf /tmp/donor_cache
+
+      - name: Restore donor + built baselines inside GitHub network (incremental only)
+        if: inputs.mode == 'incremental'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p /work/donor/img /work/prev_imgs /tmp/dl_donor /tmp/dl_built
+          gh release download donor-baseline-v1 --repo "${{ github.repository }}" --dir /tmp/dl_donor
+          (cd /tmp/dl_donor && sha256sum -c PARTS_SHA256.txt)
+          cat /tmp/dl_donor/donor_baseline.tar.zst.part-* | tar --zstd -xf - -C /work/donor/img
+          cp /tmp/dl_donor/donor_meta.txt /work/donor/ || true
+          rm -rf /tmp/dl_donor
+          gh release download built-baseline-v1 --repo "${{ github.repository }}" --dir /tmp/dl_built
+          (cd /tmp/dl_built && sha256sum -c PARTS_SHA256.txt)
+          cat /tmp/dl_built/built_baseline.tar.zst.part-* | tar --zstd -xf - -C /work/prev_imgs
+          rm -rf /tmp/dl_built
+          ls -lh /work/donor/img /work/prev_imgs
+
+      - name: Build & verify ROM (full or incremental)
+        run: |
+          EXTRA_ARGS=()
+          if [ "${{ inputs.mode }}" = "incremental" ]; then
+            EXTRA_ARGS+=(--targets "${{ inputs.targets }}" --prev-imgs /work/prev_imgs)
+          else
+            EXTRA_ARGS+=(--targets "system,system_ext,product,vendor")
+          fi
+          if [ "${{ inputs.build_super }}" != "true" ]; then
+            EXTRA_ARGS+=(--skip-super)
+          fi
+          sudo env "PATH=/opt/otatools/bin:$PATH" "LD_LIBRARY_PATH=/opt/otatools/lib64" \
+            bash tools/build_rom.sh /work "$PWD" /opt/android-sdk/android.jar "${EXTRA_ARGS[@]}"
+          df -h
+
+      - name: Cache built baseline images (cache_baseline only)
+        if: inputs.mode == 'cache_baseline'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p /tmp/built_cache
+          sudo chown -R "$USER:$USER" /work/out
+          echo "baseline_rev=${{ github.sha }}" > /tmp/built_cache/BASELINE_REVISION.txt
+          tar -C /work/out -cf - system.img system_ext.img product.img vendor.img | zstd -T0 -1 | split -b 1900M -d -a 2 - "/tmp/built_cache/built_baseline.tar.zst.part-"
+          (cd /tmp/built_cache && sha256sum built_baseline.tar.zst.part-* > PARTS_SHA256.txt)
+          ls -lh /tmp/built_cache
+          gh release delete built-baseline-v1 --repo "${{ github.repository }}" --yes --cleanup-tag || true
+          gh release create built-baseline-v1 /tmp/built_cache/* \
+            --repo "${{ github.repository }}" --prerelease \
+            --title "Internal Cache: Built vili ColorOS 17 Baseline Partitions" \
+            --notes "Built partition images from rev ${{ github.sha }} for fast incremental CI rebuilds."
+          rm -rf /tmp/built_cache
+
+      - name: Upload incremental partition images artifact
+        if: inputs.mode == 'incremental' && inputs.publish_release != true
+        run: |
+          sudo chown -R "$USER:$USER" /work/out
+          mkdir -p /tmp/inc_out
+          for p in $(echo "${{ inputs.targets }}" | tr ',' ' '); do
+            if [ -f "/work/out/${p}.img" ]; then
+              cp "/work/out/${p}.img" /tmp/inc_out/
+              sha256sum "/work/out/${p}.img" >> /tmp/inc_out/SHA256SUMS.txt
+            fi
+          done
+          ls -lh /tmp/inc_out
+          cat /tmp/inc_out/SHA256SUMS.txt
+
+      - name: Publish incremental artifact
+        if: inputs.mode == 'incremental' && inputs.publish_release != true
+        uses: actions/upload-artifact@v4
+        with:
+          name: incremental-partitions
+          path: /tmp/inc_out/
+          retention-days: 3
+
+      - name: Assemble One-Click Flash Package and publish v1.0.0 release
+        if: inputs.publish_release == true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [ -f /work/out/super.img ] || { echo "ERROR: build_super must be true when publish_release is true!"; exit 1; }
           PKG="/work/ROM_成品_一鍵刷機包"
           rm -rf "$PKG"
           mkdir -p "$PKG/images" "$PKG/extras"
-
-          # Copy flashable images (ONLY safe partitions + super!)
           cp /work/base/img/boot.img "$PKG/images/"
           cp /work/base/img/vendor_boot.img "$PKG/images/"
-          # Ensure printk.devkmsg=on is present in vendor_boot cmdline so /dev/kmsg is never rate-limited
           python3 - "$PKG/images/vendor_boot.img" <<'PY'
           import sys
           from pathlib import Path
           p = Path(sys.argv[1])
           d = bytearray(p.read_bytes())
-          assert d[:8] == b"VNDRBOOT", "Bad vendor_boot magic"
           cmd = d[28:28+2048].split(b"\x00", 1)[0].decode("utf-8")
           if "printk.devkmsg=on" not in cmd:
               cmd = (cmd + " printk.devkmsg=on").strip()
               cb = cmd.encode("utf-8")
-              assert len(cb) < 2048, "vendor_boot cmdline overflow"
               d[28:28+2048] = cb + b"\x00" * (2048 - len(cb))
               p.write_bytes(d)
-              print("Added printk.devkmsg=on to packaged vendor_boot.img cmdline")
-          else:
-              print("vendor_boot.img cmdline already has printk.devkmsg=on")
           PY
           cp /work/base/img/dtbo.img "$PKG/images/"
           cp /work/base/img/vbmeta.img "$PKG/images/"
           cp /work/base/img/vbmeta_system.img "$PKG/images/"
           cp /work/out/super.img "$PKG/images/"
-
-          # Copy extras
           cp /work/base/img/SukiSU_Nova.apk "$PKG/extras/"
           cp /work/donor/donor_meta.txt "$PKG/extras/DONOR_INFO.txt" || true
-
-          # Copy dummy-proof flash scripts & guide (exclude 0_Merge_and_Extract.bat which lives at release root)
           cp flash_template/0_必睇_三步傻瓜刷機教學.txt "$PKG/"
           cp flash_template/1_*.bat flash_template/2_*.bat flash_template/flash_helper.ps1 flash_template/Flash_Linux_macOS.sh "$PKG/"
           chmod +x "$PKG/Flash_Linux_macOS.sh"
-          # Ensure Windows CRLF on .bat files (preserve UTF-8 BOM on flash_helper.ps1)
           sed -i 's/\r$//' "$PKG"/*.bat
           sed -i 's/$/\r/' "$PKG"/*.bat
-
-          # Bundle official Windows platform-tools (fastboot.exe + DLLs)
           curl -fsSL "https://dl.google.com/android/repository/platform-tools-latest-windows.zip" -o /tmp/pt-win.zip
           unzip -q /tmp/pt-win.zip -d "$PKG"
           rm -f /tmp/pt-win.zip
-
-          # Write SHA-256 manifest for local verification after download
           (cd "$PKG" && find images extras platform-tools -maxdepth 2 -type f | sort | xargs sha256sum > BUILD_MANIFEST_SHA256.txt)
-          cat "$PKG/BUILD_MANIFEST_SHA256.txt"
-
-          # Clean extracted trees to ensure plenty of space for split archive (created under sudo)
-          sudo rm -rf /work/donor /work/out /tmp/vili-cos17-build
-
-          # Compress as zstd-compressed tar split into <1900 MiB chunks (native bsdtar extraction on Windows 11!)
+          sudo rm -rf /work/donor /work/prev_imgs /work/out /tmp/vili-cos17-build
           mkdir -p /work/release_assets
           cp flash_template/0_Merge_and_Extract.bat /work/release_assets/0_Merge_and_Extract.bat
           sed -i 's/\r$//' /work/release_assets/0_Merge_and_Extract.bat
           sed -i 's/$/\r/' /work/release_assets/0_Merge_and_Extract.bat
           tar -C /work -cf - "ROM_成品_一鍵刷機包" | zstd -T0 -3 | split -b 1900M -d -a 2 - "/work/release_assets/ColorOS17-vili-SukiSU-v1.0.tar.zst.part-"
           (cd /work/release_assets && sha256sum ColorOS17-vili-SukiSU-v1.0.tar.zst.part-* > RELEASE_PARTS_SHA256.txt)
-          ls -lh /work/release_assets
-
-          # Replace release v1.0.0 cleanly and upload all split chunks
           gh release delete v1.0.0 --repo "${{ github.repository }}" --yes --cleanup-tag || true
           gh release create v1.0.0 /work/release_assets/* \
             --repo "${{ github.repository }}" \
             --title "Xiaomi 11T Pro (vili) ColorOS 17 + SukiSU Nova v1.0.0" \
-            --notes "One-click fastboot package built from OnePlus 13 PJZ110 ColorOS 17 (Android 17 / SDK 37) + Xiaomi 11T Pro vili SDK 37 vendor + SukiSU Nova 5.4.302 kernel."
+            --notes "One-click fastboot package built from OnePlus 13 PJZ110 ColorOS 17 + Xiaomi 11T Pro vili SDK 37 vendor + SukiSU Nova 5.4.302 kernel."

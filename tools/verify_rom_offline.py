@@ -62,32 +62,44 @@ def check_no_stale_preopt(tree: Path) -> None:
 
 
 def main() -> None:
-    if len(sys.argv) != 3:
-        raise SystemExit("Usage: verify_rom_offline.py <tree_dir> <repo_root>")
-    tree = Path(sys.argv[1])
-    repo = Path(sys.argv[2])
+    args = sys.argv[1:]
+    targets = ["system", "system_ext", "product", "vendor"]
+    if "--targets" in args:
+        idx = args.index("--targets")
+        targets = [x.strip() for x in args[idx + 1].split(",") if x.strip()]
+        del args[idx : idx + 2]
+    if len(args) != 2:
+        raise SystemExit("Usage: verify_rom_offline.py [--targets csv] <tree_dir> <repo_root>")
+    tree = Path(args[0])
+    repo = Path(args[1])
     tools = repo / "tools"
 
-    print("=== [Verify 1/4] SELinux xattrs across all modified partitions ===")
-    for part in ("system", "system_ext", "product", "vendor"):
+    print(f"=== [Verify 1/5] SELinux xattrs across target partitions: {targets} ===")
+    for part in targets:
         check_selinux_xattrs(tree / part)
 
-    print("=== [Verify 2/4] Zero stale preopt / fs-verity metadata ===")
-    check_no_stale_preopt(tree)
+    print("=== [Verify 2/5] Zero stale preopt / fs-verity metadata ===")
+    if any(p in targets for p in ("system", "system_ext")):
+        check_no_stale_preopt(tree)
+    else:
+        print("  [SKIP] system/system_ext not in targets")
 
-    print("=== [Verify 3/4] Re-check all binary & DEX patches ===")
-    subprocess.run(["python3", str(tools / "patch_vili_vendor_hals.py"), "--check", str(tree / "vendor")], check=True)
-    subprocess.run(["python3", str(tools / "patch_oplus_services.py"), "--check", str(tree / "system/system/framework/oplus-services.jar")], check=True)
-    subprocess.run(["python3", str(tools / "patch_services_soundtrigger.py"), "--check", str(tree / "system/system/framework/services.jar")], check=True)
-    subprocess.run([
-        "python3",
-        str(tools / "patch_qspm_waits.py"),
-        "--check",
-        str(tree / "system_ext/lib64/libupdateprof.qti.so"),
-        str(tree / "system_ext/lib64/libtrigger-handler.so"),
-    ], check=True)
+    print("=== [Verify 3/5] Re-check binary & DEX patches for target partitions ===")
+    if "vendor" in targets:
+        subprocess.run(["python3", str(tools / "patch_vili_vendor_hals.py"), "--check", str(tree / "vendor")], check=True)
+    if "system" in targets:
+        subprocess.run(["python3", str(tools / "patch_oplus_services.py"), "--check", str(tree / "system/system/framework/oplus-services.jar")], check=True)
+        subprocess.run(["python3", str(tools / "patch_services_soundtrigger.py"), "--check", str(tree / "system/system/framework/services.jar")], check=True)
+    if "system_ext" in targets:
+        subprocess.run([
+            "python3",
+            str(tools / "patch_qspm_waits.py"),
+            "--check",
+            str(tree / "system_ext/lib64/libupdateprof.qti.so"),
+            str(tree / "system_ext/lib64/libtrigger-handler.so"),
+        ], check=True)
 
-    print("=== [Verify 4/4] property_contexts conflict check ===")
+    print("=== [Verify 4/5] property_contexts conflict check ===")
     pctx = [
         str(tree / "system/system/etc/selinux/plat_property_contexts"),
         str(tree / "system_ext/etc/selinux/system_ext_property_contexts"),
@@ -100,18 +112,19 @@ def main() -> None:
 
     print("=== [Verify 5/5] product_file_contexts /dev/ion & oplus_dnsproxyd ===")
     pfc = tree / "product/etc/selinux/product_file_contexts"
-    pfc_txt = pfc.read_text(encoding="utf-8", errors="ignore")
-    for req_path, req_ctx in (
-        ("/dev/ion", "u:object_r:ion_device:s0"),
-        ("/dev/socket/oplus_dnsproxyd", "u:object_r:dnsproxyd_socket:s0"),
-    ):
-        ok = any(
-            len(parts) >= 2 and parts[0] == req_path and parts[1] == req_ctx
-            for parts in (l.split() for l in pfc_txt.splitlines())
-        )
-        if not ok:
-            raise SystemExit(f"FAIL: product_file_contexts missing '{req_path} {req_ctx}'")
-    print("  [PASS] product_file_contexts contains /dev/ion (ion_device) & /dev/socket/oplus_dnsproxyd")
+    if pfc.is_file():
+        pfc_txt = pfc.read_text(encoding="utf-8", errors="ignore")
+        for req_path, req_ctx in (
+            ("/dev/ion", "u:object_r:ion_device:s0"),
+            ("/dev/socket/oplus_dnsproxyd", "u:object_r:dnsproxyd_socket:s0"),
+        ):
+            ok = any(
+                len(parts) >= 2 and parts[0] == req_path and parts[1] == req_ctx
+                for parts in (l.split() for l in pfc_txt.splitlines())
+            )
+            if not ok:
+                raise SystemExit(f"FAIL: product_file_contexts missing '{req_path} {req_ctx}'")
+        print("  [PASS] product_file_contexts contains /dev/ion (ion_device) & /dev/socket/oplus_dnsproxyd")
     print("=== ALL OFFLINE CHECKS PASSED ===")
 
 

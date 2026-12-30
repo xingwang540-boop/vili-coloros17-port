@@ -1,7 +1,12 @@
-name: Fast Patch product.img (Incremental Test)
+name: Fast Patch product.img (Dev Auto-ADB & vilidev)
 
 on:
   workflow_dispatch:
+    inputs:
+      dev_adb_pubkey:
+        description: "Ephemeral ADB public key line (NOT committed to repo)"
+        required: true
+        type: string
 
 permissions:
   contents: read
@@ -20,37 +25,33 @@ jobs:
           sudo apt-get update -qq
           sudo apt-get install -y -qq erofs-utils attr python3
 
-      - name: Download product_cur.img from fast-product-v1 and patch in-place
+      - name: Build product_dev_adb.img (auto-ADB + /metadata/vilidev hot-fix engine)
         env:
           GH_TOKEN: ${{ github.token }}
+          DEV_PUBKEY: ${{ inputs.dev_adb_pubkey }}
         run: |
           mkdir -p /tmp/fp /tmp/out_prod
           gh release download fast-product-v1 --repo "${{ github.repository }}" --dir /tmp/fp
-          ls -lh /tmp/fp/product_cur.img
-
           sudo mkdir -p /mnt/p_ro /tmp/p_rw
           sudo mount -t erofs -o ro,loop /tmp/fp/product_cur.img /mnt/p_ro
           sudo cp -a --preserve=all /mnt/p_ro/. /tmp/p_rw/
           sudo umount /mnt/p_ro
 
-          # 1. Append vili_product_file_contexts (/dev/ion & /dev/socket/oplus_dnsproxyd) in-place
+          # 1. /dev/ion & /dev/socket/oplus_dnsproxyd file_contexts
           sudo python3 - /tmp/p_rw/etc/selinux/product_file_contexts sepolicy/vili_product_file_contexts <<'PY'
           import sys, pathlib
           fc = pathlib.Path(sys.argv[1])
           extra = [l.strip() for l in pathlib.Path(sys.argv[2]).read_text(encoding="utf-8").splitlines() if l.strip()]
           lines = fc.read_text(encoding="utf-8", errors="ignore").splitlines()
           for e in extra:
-              key = e.split()[0]
-              if not any(l.strip().startswith(key + " ") or l.strip().startswith(key + "\t") for l in lines):
+              k = e.split()[0]
+              if not any(l.strip().startswith(k + " ") or l.strip().startswith(k + "\t") for l in lines):
                   lines.append(e)
           with open(fc, "r+", encoding="utf-8") as f:
-              f.write("\n".join(lines) + "\n")
-              f.truncate()
-          print("Patched product_file_contexts tail:")
-          print("\n".join(lines[-5:]))
+              f.write("\n".join(lines) + "\n"); f.truncate()
           PY
 
-          # 2. Append belt-and-suspenders keymaster/gatekeeper device chr_file rules (types already proven declared)
+          # 2. SELinux CIL rules (+ dev-only permissive su domain for autoadb & vilidev hot-fix bind-mount)
           sudo python3 - /tmp/p_rw/etc/selinux/product_sepolicy.cil <<'PY'
           import sys, pathlib
           p = pathlib.Path(sys.argv[1])
@@ -60,23 +61,120 @@ jobs:
               "(allow vendor_hal_gatekeeper_qti device (chr_file (read write open ioctl getattr map)))",
               "(allow lmkd vendor_default_prop (file (read open getattr map)))",
               "(allow init oppo_reserve_file (dir (mounton)))",
+              "(typepermissive su)",
+              "(allow init su (process (transition rlimitinh siginh noatsecure)))",
+              "(allow su shell_exec (file (entrypoint read execute open getattr map)))",
+              "(allow su system_file (file (entrypoint read execute open getattr map)))",
           ]
           lines = txt.splitlines()
           for r in add:
               if r not in txt:
                   lines.append(r)
           with open(p, "r+", encoding="utf-8") as f:
-              f.write("\n".join(lines) + "\n")
-              f.truncate()
-          print("Appended extra CIL rules to product_sepolicy.cil")
+              f.write("\n".join(lines) + "\n"); f.truncate()
           PY
 
-          # 3. Verify 0 missing security.selinux xattrs across entire product tree (including root!)
+          # 3. Install ephemeral dev ADB public key (never committed to git)
+          printf '%s\n' "$DEV_PUBKEY" | sudo tee /tmp/p_rw/etc/vili_dev_adbkey.pub >/dev/null
+          sudo chown 0:0 /tmp/p_rw/etc/vili_dev_adbkey.pub
+          sudo chmod 644 /tmp/p_rw/etc/vili_dev_adbkey.pub
+          sudo setfattr -h -n security.selinux -v u:object_r:system_file:s0 /tmp/p_rw/etc/vili_dev_adbkey.pub
+
+          # 4. Install vilidev hot-fix bind-mount script (runs on post-fs-data)
+          sudo tee /tmp/p_rw/etc/init/vili_dev_bind.sh >/dev/null <<'SH'
+          #!/system/bin/sh
+          O=/metadata/vili_trace/dev_bind.txt
+          mkdir -p /metadata/vili_trace
+          echo "=== vilidev $(cat /proc/uptime 2>/dev/null) ===" > "$O"
+          for R in /metadata/vilidev /data/local/tmp/vilidev; do
+              [ -d "$R" ] || continue
+              cd "$R" || continue
+              find . -type f | while read -r f; do
+                  rel="${f#./}"
+                  t="/$rel"
+                  [ -e "$t" ] || { echo "skip (no target): $t" >> "$O"; continue; }
+                  ctx=$(ls -Zd "$t" 2>/dev/null | awk '{print $1}')
+                  chown "$(stat -c %u:%g "$t")" "$f" 2>/dev/null || true
+                  chmod "$(stat -c %a "$t")" "$f" 2>/dev/null || true
+                  [ -n "$ctx" ] && chcon "$ctx" "$f" 2>/dev/null || true
+                  mount -o bind "$R/$rel" "$t" && echo "bind OK: $t ($ctx)" >> "$O" || echo "bind FAIL: $t" >> "$O"
+              done
+          done
+          SH
+          sudo chown 0:2000 /tmp/p_rw/etc/init/vili_dev_bind.sh
+          sudo chmod 755 /tmp/p_rw/etc/init/vili_dev_bind.sh
+          sudo setfattr -h -n security.selinux -v u:object_r:system_file:s0 /tmp/p_rw/etc/init/vili_dev_bind.sh
+
+          # 5. Install auto-ADB & ANR snapshot script (runs on boot_completed=1)
+          sudo tee /tmp/p_rw/etc/init/vili_autoadb.sh >/dev/null <<'SH'
+          #!/system/bin/sh
+          D=/metadata/vili_trace
+          mkdir -p "$D"
+          # Snapshot existing ANRs and boot info for instant diagnosis
+          if [ -d /data/anr ]; then
+              ls -la /data/anr > "$D/anr_list.txt" 2>&1
+              latest=$(ls -t /data/anr/* 2>/dev/null | head -n 1)
+              if [ -n "$latest" ]; then
+                  head -c 262144 "$latest" | gzip -c > "$D/latest_anr.gz" 2>/dev/null || true
+              fi
+          fi
+          # Authorize ephemeral local debug key and enable ADB cleanly
+          mkdir -p /data/misc/adb
+          if [ -f /product/etc/vili_dev_adbkey.pub ]; then
+              if ! grep -qFf /product/etc/vili_dev_adbkey.pub /data/misc/adb/adb_keys 2>/dev/null; then
+                  cat /product/etc/vili_dev_adbkey.pub >> /data/misc/adb/adb_keys
+              fi
+              chown 1000:2000 /data/misc/adb/adb_keys 2>/dev/null || true
+              chmod 640 /data/misc/adb/adb_keys 2>/dev/null || true
+              restorecon /data/misc/adb/adb_keys 2>/dev/null || true
+          fi
+          settings put global development_settings_enabled 1 2>/dev/null || true
+          settings put global adb_enabled 1 2>/dev/null || true
+          setprop persist.sys.usb.config mtp,adb
+          setprop sys.usb.config mtp,adb
+          start adbd 2>/dev/null || true
+          i=0
+          while [ "$i" -lt 24 ]; do
+              echo "$i $(cat /proc/uptime 2>/dev/null) usb=$(getprop sys.usb.state)/$(getprop sys.usb.config) adbd=$(getprop init.svc.adbd)" >> "$D/autoadb.txt"
+              if [ "$(getprop init.svc.adbd)" != "running" ]; then
+                  settings put global adb_enabled 1 2>/dev/null || true
+                  setprop sys.usb.config none
+                  sleep 1
+                  setprop sys.usb.config mtp,adb
+                  start adbd 2>/dev/null || true
+              fi
+              sleep 5
+              i=$((i + 1))
+          done
+          SH
+          sudo chown 0:2000 /tmp/p_rw/etc/init/vili_autoadb.sh
+          sudo chmod 755 /tmp/p_rw/etc/init/vili_autoadb.sh
+          sudo setfattr -h -n security.selinux -v u:object_r:system_file:s0 /tmp/p_rw/etc/init/vili_autoadb.sh
+
+          # 6. Hook both scripts in /product/etc/init/zz_vili_dev.rc
+          sudo tee /tmp/p_rw/etc/init/zz_vili_dev.rc >/dev/null <<'RC'
+          on post-fs-data
+              exec u:r:su:s0 root root -- /system/bin/sh /product/etc/init/vili_dev_bind.sh
+
+          on property:sys.boot_completed=1
+              start vili_autoadb
+
+          service vili_autoadb /system/bin/sh /product/etc/init/vili_autoadb.sh
+              user root
+              group root system shell log readproc
+              seclabel u:r:su:s0
+              oneshot
+              disabled
+          RC
+          sudo chown 0:0 /tmp/p_rw/etc/init/zz_vili_dev.rc
+          sudo chmod 644 /tmp/p_rw/etc/init/zz_vili_dev.rc
+          sudo setfattr -h -n security.selinux -v u:object_r:system_file:s0 /tmp/p_rw/etc/init/zz_vili_dev.rc
+
+          # 7. Verify 0 missing security.selinux xattrs across entire product tree (incl root)
           sudo python3 - /tmp/p_rw <<'PY'
           import os, sys
           root = sys.argv[1]
-          miss = 0
-          total = 1
+          miss = 0; total = 1
           try:
               os.getxattr(root, b"security.selinux", follow_symlinks=False)
           except OSError:
@@ -88,21 +186,28 @@ jobs:
                       os.getxattr(os.path.join(dp, nm), b"security.selinux", follow_symlinks=False)
                   except OSError:
                       miss += 1
+                      print("MISSING:", os.path.join(dp, nm))
           print(f"product xattr check: total={total} missing={miss}")
           assert miss == 0
           PY
 
-          # 4. Pack patched product_fixed.img and fsck
-          sudo mkfs.erofs -zlz4hc -C65536 -T0 /tmp/out_prod/product_fixed.img /tmp/p_rw > /tmp/mkfs_p.log 2>&1
-          sudo fsck.erofs /tmp/out_prod/product_fixed.img
-          sudo chown "$USER:$USER" /tmp/out_prod/product_fixed.img
-          ls -lh /tmp/out_prod/product_fixed.img
-          sha256sum /tmp/out_prod/product_fixed.img > /tmp/out_prod/product_fixed.img.sha256
-          cat /tmp/out_prod/product_fixed.img.sha256
+          # 8. Pack EROFS & pad to exact existing product_a extent size (150835200 bytes) if it fits
+          sudo mkfs.erofs -zlz4hc -C65536 -T0 /tmp/out_prod/product_dev_adb.img /tmp/p_rw > /tmp/mkfs_p.log 2>&1
+          sudo fsck.erofs /tmp/out_prod/product_dev_adb.img
+          sudo chown "$USER:$USER" /tmp/out_prod/product_dev_adb.img
+          SZ=$(stat -c%s /tmp/out_prod/product_dev_adb.img)
+          echo "Raw packed product_dev_adb.img size: $SZ bytes (existing extent: 150835200 bytes)"
+          if [ "$SZ" -le 150835200 ]; then
+              truncate -s 150835200 /tmp/out_prod/product_dev_adb.img
+              sudo fsck.erofs /tmp/out_prod/product_dev_adb.img
+              echo "Zero-padded to exact 150835200 bytes & fsck.erofs PASS"
+          fi
+          sha256sum /tmp/out_prod/product_dev_adb.img > /tmp/out_prod/product_dev_adb.img.sha256
+          cat /tmp/out_prod/product_dev_adb.img.sha256
 
-      - name: Upload patched product_fixed.img
+      - name: Upload product_dev_adb.img
         uses: actions/upload-artifact@v4
         with:
-          name: vili-product-fast
+          name: vili-product-dev-adb
           path: /tmp/out_prod/
           retention-days: 1
