@@ -72,16 +72,16 @@ class SimpleELF:
         if self.cls == 2:
             self.e_machine = struct.unpack_from(self.endian + "H", data, 18)[0]
             e_phoff, e_shoff = struct.unpack_from(self.endian + "QQ", data, 32)
-            _, e_phentsize, e_phnum, e_shentsize, e_shnum, e_shstrndx = struct.unpack_from(
-                self.endian + "IHHHHH", data, 48
+            _, _, e_phentsize, e_phnum, e_shentsize, e_shnum, e_shstrndx = struct.unpack_from(
+                self.endian + "IHHHHHH", data, 48
             )
             sh_fmt = self.endian + "IIQQQQIIQQ"
             ph_fmt = self.endian + "IIQQQQQQ"
         else:
             self.e_machine = struct.unpack_from(self.endian + "H", data, 18)[0]
             e_phoff, e_shoff = struct.unpack_from(self.endian + "II", data, 28)
-            _, e_phentsize, e_phnum, e_shentsize, e_shnum, e_shstrndx = struct.unpack_from(
-                self.endian + "IHHHHH", data, 36
+            _, _, e_phentsize, e_phnum, e_shentsize, e_shnum, e_shstrndx = struct.unpack_from(
+                self.endian + "IHHHHHH", data, 36
             )
             sh_fmt = self.endian + "IIIIIIIIII"
             ph_fmt = self.endian + "IIIIIIII"
@@ -99,6 +99,7 @@ class SimpleELF:
         raw_secs = [
             struct.unpack_from(sh_fmt, data, e_shoff + i * e_shentsize) for i in range(e_shnum)
         ]
+        self._secs_raw = raw_secs
         shstr_off = raw_secs[e_shstrndx][4] if e_shstrndx < e_shnum else 0
         self.sections = {}
         for s in raw_secs:
@@ -135,12 +136,9 @@ class SimpleELF:
         hits = []
         for sname in (".dynsym", ".symtab"):
             sec = self.sections.get(sname)
-            if not sec:
+            if not sec or sec["link"] >= len(self._secs_raw):
                 continue
-            str_sec = [s for s in self._secs_list if s["off"] == self._get_sec_off_by_idx(sec["link"])]
-            if not str_sec:
-                continue
-            str_off = str_sec[0]["off"]
+            str_off = self._secs_raw[sec["link"]][4]
             entsz = sec["entsize"] or (24 if self.cls == 2 else 16)
             for off in range(sec["off"], sec["off"] + sec["size"], entsz):
                 if self.cls == 2:
@@ -229,7 +227,7 @@ def patch_composer_genmeta(d: bytearray, elf: SimpleELF, check_only: bool) -> bo
         if not is_mov_w_040d(w):
             continue
         imm_hi = ((w >> 5) & 0xFFFF) << 16
-        if imm_hi not in (0x040B0000, 0x040C0000, 0x040D0000):
+        if imm_hi not in (0x040B0000, 0x040C0000, 0x040D0000, 0x040E0000):
             continue
         reg = w & 0x1F
         # Within next 8 instructions, look for cmp wX, wReg followed by b.ne <tgt>
@@ -284,6 +282,13 @@ def patch_composer_genmeta(d: bytearray, elf: SimpleELF, check_only: bool) -> bo
         for c in ordered:
             print(f"  candidate: mode={c[0]} cmd={c[1]:#x} pc={c[2]:#x} tgt={c[3]:#x} new_tgt={c[4]:#x}")
         raise ValueError(f"Expected 1 final parseCommonCmd site for cmd={top_cmd:#x}, found {len(top_hits)}")
+
+    # Print all found HWC2 command sites for transparency
+    for c in ordered:
+        print(f"  scan hit: mode={c[0]} cmd={c[1]:#x} pc={c[2]:#x} tgt={c[3]:#x} new_tgt={c[4]:#x}")
+    if top_cmd >= 0x040E0000:
+        print(f"  composer genmeta: 0x040e0000 already handled in composer-service (no patch needed)")
+        return True
 
     mode, imm_hi, pc_k, old_tgt, new_tgt = top_hits[0]
     if mode == "already":

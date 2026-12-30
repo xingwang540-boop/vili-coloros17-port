@@ -85,6 +85,19 @@ jobs:
           (cd /work/base/img && sha256sum -c SHA256SUMS.txt)
           ls -lh /work/base/img
 
+      - name: Preflight-check vili vendor HAL patcher and RRO overlay build
+        run: |
+          sudo mkdir -p /mnt/pre_vendor /mnt/pre_product /tmp/pre_vendor_rw
+          sudo mount -t erofs -o ro,loop /work/base/img/vendor.img /mnt/pre_vendor
+          sudo mount -t erofs -o ro,loop /work/base/img/product.img /mnt/pre_product
+          sudo cp -a --preserve=all /mnt/pre_vendor/. /tmp/pre_vendor_rw/
+          sudo python3 tools/patch_vili_vendor_hals.py /tmp/pre_vendor_rw
+          sudo python3 tools/patch_vili_vendor_hals.py --check /tmp/pre_vendor_rw
+          sudo env "PATH=/opt/otatools/bin:$PATH" "LD_LIBRARY_PATH=/opt/otatools/lib64" \
+            python3 tools/build_vili_overlay.py overlays/ViliFrameworkOverlay /mnt/pre_product /opt/android-sdk/android.jar /tmp/ViliFrameworkOverlay-test.apk
+          sudo umount /mnt/pre_vendor /mnt/pre_product
+          sudo rm -rf /tmp/pre_vendor_rw /tmp/ViliFrameworkOverlay-test.apk
+
       - name: Download & extract OnePlus 13 ColorOS 17 (PJZ110) donor OTA
         run: |
           python3 tools/download_donor.py /work
