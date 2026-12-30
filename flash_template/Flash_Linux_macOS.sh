@@ -26,7 +26,8 @@ fastboot flash boot_a "$IMG/boot.img"
 fastboot flash vendor_boot_a "$IMG/vendor_boot.img"
 fastboot flash super "$IMG/super.img"
 if [ "$WIPE" != "keep" ]; then
-    fastboot -w
+    fastboot erase userdata
+    fastboot format:ext4 metadata || fastboot erase metadata
 fi
 fastboot reboot
 echo "Done! First boot takes ~3-5 minutes."

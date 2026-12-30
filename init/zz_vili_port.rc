@@ -1,17 +1,29 @@
 # Xiaomi 11T Pro (vili, SM8350) ColorOS 17 cross-vendor bring-up init script
 
 on post-fs
+    # Break ColorOS 17 + Xiaomi SM8350 late-fs deadlock:
+    # Start early_hal (boot-qti, keymaster-4-1, gatekeeper, sensors, nfc) before late-fs mount_all!
+    class_start early_hal
     # Bind-mount Xiaomi SM8350 audio_policy_configuration.xml over OnePlus 13 my_product XML
     mount none __AUDIO_POLICY_PATH__ /my_product/etc/audio_policy_configuration.xml bind
+    write /metadata/vili_port_stage post-fs
+
+on late-fs
+    write /metadata/vili_port_stage late-fs
 
 on post-fs-data
+    write /metadata/vili_port_stage post-fs-data
     # Force ColorOS biometric stack to use Xiaomi vili AIDL side capacitive fingerprint HAL
     setprop vendor.fingerprint.aidl.support 1
     setprop persist.vendor.fingerprint.sensor_type side
     setprop persist.sys.block.fingerprint false
 
 on boot
+    write /metadata/vili_port_stage boot
     # Fix 5-second power-button blocking IOplusProject binder lookup in lib_inputflingerEx.so
     setprop persist.sys.saupwk_test true
     setprop persist.sys.saupwk_en false
     setprop persist.sys.pkwallet.support false
+
+on property:sys.boot_completed=1
+    write /metadata/vili_port_stage boot_completed

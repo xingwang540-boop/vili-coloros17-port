@@ -16,7 +16,11 @@ from pathlib import Path
 
 def check_selinux_xattrs(part_dir: Path) -> None:
     missing = []
-    total = 0
+    total = 1
+    try:
+        os.getxattr(str(part_dir), b"security.selinux", follow_symlinks=False)
+    except OSError:
+        missing.append(str(part_dir))
     for dp, dns, fns in os.walk(part_dir):
         for name in dns + fns:
             p = os.path.join(dp, name)

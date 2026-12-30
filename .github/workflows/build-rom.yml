@@ -120,6 +120,24 @@ jobs:
           # Copy flashable images (ONLY safe partitions + super!)
           cp /work/base/img/boot.img "$PKG/images/"
           cp /work/base/img/vendor_boot.img "$PKG/images/"
+          # Ensure printk.devkmsg=on is present in vendor_boot cmdline so /dev/kmsg is never rate-limited
+          python3 - "$PKG/images/vendor_boot.img" <<'PY'
+          import sys
+          from pathlib import Path
+          p = Path(sys.argv[1])
+          d = bytearray(p.read_bytes())
+          assert d[:8] == b"VNDRBOOT", "Bad vendor_boot magic"
+          cmd = d[28:28+2048].split(b"\x00", 1)[0].decode("utf-8")
+          if "printk.devkmsg=on" not in cmd:
+              cmd = (cmd + " printk.devkmsg=on").strip()
+              cb = cmd.encode("utf-8")
+              assert len(cb) < 2048, "vendor_boot cmdline overflow"
+              d[28:28+2048] = cb + b"\x00" * (2048 - len(cb))
+              p.write_bytes(d)
+              print("Added printk.devkmsg=on to packaged vendor_boot.img cmdline")
+          else:
+              print("vendor_boot.img cmdline already has printk.devkmsg=on")
+          PY
           cp /work/base/img/dtbo.img "$PKG/images/"
           cp /work/base/img/vbmeta.img "$PKG/images/"
           cp /work/base/img/vbmeta_system.img "$PKG/images/"
@@ -151,6 +169,9 @@ jobs:
 
           # Compress as zstd-compressed tar split into <1900 MiB chunks (native bsdtar extraction on Windows 11!)
           mkdir -p /work/release_assets
+          cp flash_template/0_Merge_and_Extract.bat /work/release_assets/0_Merge_and_Extract.bat
+          sed -i 's/\r$//' /work/release_assets/0_Merge_and_Extract.bat
+          sed -i 's/$/\r/' /work/release_assets/0_Merge_and_Extract.bat
           tar -C /work -cf - "ROM_成品_一鍵刷機包" | zstd -T0 -3 | split -b 1900M -d -a 2 - "/work/release_assets/ColorOS17-vili-SukiSU-v1.0.tar.zst.part-"
           (cd /work/release_assets && sha256sum ColorOS17-vili-SukiSU-v1.0.tar.zst.part-* > RELEASE_PARTS_SHA256.txt)
           ls -lh /work/release_assets

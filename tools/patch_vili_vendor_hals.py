@@ -21,12 +21,22 @@ import struct
 import sys
 from pathlib import Path
 
-# Known venus/SM8350 verified offsets
+# Known venus & vili SM8350 verified offsets
 VENUS_COMPOSER_MD5 = "908d7d9a1cc1ace3c2b93c3c4a7a8907"
 VENUS_GENMETA_OFF = 0x296DC
 VENUS_GENMETA_OLD = bytes.fromhex("c1050154")
 VENUS_GENMETA_NEW = bytes.fromhex("a1050154")
 VENUS_GENMETA_TARGET = (0x2B790, bytes.fromhex("34008052"))
+
+# Verified via llvm-objdump -d on vili Infinity-X 4.2 vendor composer-service:
+#   2919c: mov w8, #0x40d0000 ; cmp w1, w8 ; b.ne 0x2aae0 (epilogue with w0=0)
+#   2aadc: mov w0, #0x1       ; (return true, falls into epilogue at 0x2aae0)
+#   2aae0: ldr x8, [x26, #0x28] (TLS stack canary check -> ldp ... -> ret)
+VILI_COMPOSER_MD5 = "f551e752b20f0214f2abc5ddf4c53311"
+VILI_GENMETA_OFF = 0x291A4
+VILI_GENMETA_OLD = bytes.fromhex("e1c90054")  # b.ne 0x2aae0
+VILI_GENMETA_NEW = bytes.fromhex("c1c90054")  # b.ne 0x2aadc
+VILI_GENMETA_TARGET = (0x2AADC, bytes.fromhex("20008052481740f9"))  # mov w0,#1 ; ldr x8,[x26,#0x28]
 
 # SetLayerPlaneAlpha pattern (AArch64)
 FCMP_S0_0 = 0x1E202008
@@ -170,7 +180,22 @@ class SimpleELF:
 
 def patch_composer_genmeta(d: bytearray, elf: SimpleELF, check_only: bool) -> bool:
     md5 = hashlib.md5(d).hexdigest()
-    # 1. Exact verified SM8350 venus composer build
+    # 1a. Exact verified SM8350 vili composer build (llvm-objdump verified)
+    if md5 == VILI_COMPOSER_MD5:
+        if d[VILI_GENMETA_OFF : VILI_GENMETA_OFF + 4] == VILI_GENMETA_OLD and \
+           d[VILI_GENMETA_TARGET[0] : VILI_GENMETA_TARGET[0] + len(VILI_GENMETA_TARGET[1])] == VILI_GENMETA_TARGET[1]:
+            if check_only:
+                return False
+            d[VILI_GENMETA_OFF : VILI_GENMETA_OFF + 4] = VILI_GENMETA_NEW
+            print(f"  composer genmeta: matched verified vili MD5, patched 0x{VILI_GENMETA_OFF:x} b.ne 0x2aae0 -> 0x{VILI_GENMETA_TARGET[0]:x} (mov w0,#1; epilogue)")
+            return True
+    if len(d) > VILI_GENMETA_TARGET[0] + len(VILI_GENMETA_TARGET[1]) and \
+       d[VILI_GENMETA_OFF : VILI_GENMETA_OFF + 4] == VILI_GENMETA_NEW and \
+       d[VILI_GENMETA_TARGET[0] : VILI_GENMETA_TARGET[0] + len(VILI_GENMETA_TARGET[1])] == VILI_GENMETA_TARGET[1]:
+        print("  composer genmeta: already patched (verified vili site)")
+        return True
+
+    # 1b. Exact verified SM8350 venus composer build
     if md5 == VENUS_COMPOSER_MD5:
         if d[VENUS_GENMETA_OFF : VENUS_GENMETA_OFF + 4] == VENUS_GENMETA_OLD and \
            d[VENUS_GENMETA_TARGET[0] : VENUS_GENMETA_TARGET[0] + 4] == VENUS_GENMETA_TARGET[1]:
@@ -179,7 +204,8 @@ def patch_composer_genmeta(d: bytearray, elf: SimpleELF, check_only: bool) -> bo
             d[VENUS_GENMETA_OFF : VENUS_GENMETA_OFF + 4] = VENUS_GENMETA_NEW
             print(f"  composer genmeta: matched venus MD5, patched 0x{VENUS_GENMETA_OFF:x} b.ne -> 0x{VENUS_GENMETA_TARGET[0]:x}")
             return True
-    if d[VENUS_GENMETA_OFF : VENUS_GENMETA_OFF + 4] == VENUS_GENMETA_NEW and \
+    if len(d) > VENUS_GENMETA_TARGET[0] + 4 and \
+       d[VENUS_GENMETA_OFF : VENUS_GENMETA_OFF + 4] == VENUS_GENMETA_NEW and \
        d[VENUS_GENMETA_TARGET[0] : VENUS_GENMETA_TARGET[0] + 4] == VENUS_GENMETA_TARGET[1]:
         print("  composer genmeta: already patched (venus site)")
         return True
@@ -208,6 +234,20 @@ def patch_composer_genmeta(d: bytearray, elf: SimpleELF, check_only: bool) -> bo
     # followed within a few instructions by `b.ne <ret_false>` where <ret_false> sits right after `mov wX, #1`.
     def is_mov_w_imm1(w: int) -> bool:
         return (w & 0xFFFFFFE0) == 0x52800020  # mov wReg, #1
+
+    def is_safe_parsed_true(addr: int) -> bool:
+        w0 = struct.unpack_from("<I", d, addr)[0]
+        if not is_mov_w_imm1(w0):
+            return False
+        reg = w0 & 0x1F
+        if reg >= 19:
+            return True  # callee-saved bool parsed register (e.g., w20/w21)
+        if reg == 0 and addr + 4 < t_off + t_size:
+            nxt = struct.unpack_from("<I", d, addr + 4)[0]
+            # Require immediate epilogue (ret, branch, ldp, or TLS/stack-canary ldr xN,[xM,#0x28])
+            if nxt == 0xD65F03C0 or (nxt & 0xFC000000) == 0x14000000 or (nxt & 0xFFC00000) == 0xA9400000 or (nxt & 0xFFFFFC00) == 0xF9401400:
+                return True
+        return False
 
     def is_mov_w_040d(w: int) -> bool:
         return (w & 0xFFFFFFE0) in (0x52A081A0, 0x52A08180, 0x52A08160, 0x52A081C0)  # 0x040b..0x040e << 16
@@ -245,22 +285,19 @@ def patch_composer_genmeta(d: bytearray, elf: SimpleELF, check_only: bool) -> bo
                             prev1 = struct.unpack_from("<I", d, tgt - 4)[0]
                             prev2 = struct.unpack_from("<I", d, tgt - 8)[0]
                             cur_t = struct.unpack_from("<I", d, tgt)[0]
-                            if is_mov_w_imm1(cur_t):
+                            if is_safe_parsed_true(tgt):
                                 candidates.append(("already", imm_hi, pc_k, tgt, tgt))
-                            elif is_mov_w_imm1(prev1):
+                            elif is_safe_parsed_true(tgt - 4):
                                 candidates.append(("patch", imm_hi, pc_k, tgt, tgt - 4))
-                            elif is_mov_w_imm1(prev2) and (prev1 & 0xFC000000) == 0x14000000:
+                            elif is_safe_parsed_true(tgt - 8) and (prev1 & 0xFC000000) == 0x14000000:
                                 # mov wX, #1 ; b <epilogue> ; ret_false
                                 candidates.append(("patch", imm_hi, pc_k, tgt, tgt - 8))
-                            elif (prev1 & 0xFC000000) == 0x14000000 and is_mov_w_imm1(prev2):
-                                candidates.append(("patch", imm_hi, pc_k, tgt, tgt - 8))
                             else:
-                                # Search up to 0x20 bytes before tgt for mov wX, #1; b <after tgt>
+                                # Search up to 0x20 bytes before tgt for safe parsed=true mov wX, #1
                                 for back in range(8, 0x24, 4):
                                     if tgt - back < t_off:
                                         break
-                                    wb = struct.unpack_from("<I", d, tgt - back)[0]
-                                    if is_mov_w_imm1(wb):
+                                    if is_safe_parsed_true(tgt - back):
                                         candidates.append(("patch", imm_hi, pc_k, tgt, tgt - back))
                                         break
 

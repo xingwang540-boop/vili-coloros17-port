@@ -2,6 +2,20 @@
 ; Filtered dynamically by tools/filter_cil_rules.py before appending to product_sepolicy.cil
 ; NEVER grant radio access to vendor_hal_factory_aidlservice or default_android_service!
 
+; Restore ion_device, TEE/Keymaster, and device access needed on SM8350 kernel 5.4
+(allow kernel rootfs (blk_file (read write open getattr)))
+(allow kernel rootfs (chr_file (read write open getattr)))
+(allow tee oppo_block_device (blk_file (read write open getattr ioctl lock)))
+(allow tee device (chr_file (read write open ioctl getattr map)))
+(allow tee ion_device (chr_file (read write open ioctl getattr map)))
+(allow vendor_hal_keymaster_qti ion_device (chr_file (read write open ioctl getattr map)))
+(allow vendor_sensors device (chr_file (read write open ioctl getattr)))
+(allow fsck vendor_modem_block_device (blk_file (read write open getattr ioctl)))
+(allow hal_graphics_composer_default device (chr_file (read write open ioctl getattr)))
+(allow hal_graphics_allocator_default device (chr_file (read write open ioctl getattr)))
+(allow surfaceflinger device (chr_file (read write open ioctl getattr)))
+(allow init metadata_file (file (create write open getattr unlink setattr append)))
+
 ; Restore ion_device access dropped in Android 17 plat_sepolicy (needed by Adreno 660 libgsl.so & HALs on kernel 5.4)
 (allow gpu_sphal_domain ion_device (chr_file (ioctl read write getattr lock append map open watch watch_reads)))
 (allow appdomain ion_device (chr_file (ioctl read getattr lock map open watch watch_reads)))

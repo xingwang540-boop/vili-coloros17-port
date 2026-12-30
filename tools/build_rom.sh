@@ -489,8 +489,8 @@ for f in "${CIL_REFS[@]}"; do
         fi
     fi
 done
-# Compile at policyvers 33 (and 32 as sanity check) inside chroot using ColorOS 17's own ARM64 secilc
-for pver in 33 32; do
+# Compile at policyvers 31 (Linux 5.4), 32, and 33 inside chroot using ColorOS 17's own ARM64 secilc
+for pver in 31 32 33; do
     RUN_ARGS=()
     skip_next=0
     for a in "${SECILC_ARGS[@]}"; do

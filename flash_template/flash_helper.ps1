@@ -91,14 +91,13 @@ Invoke-Step "[7/8] 刷入 vendor_boot_a..." @("flash", "vendor_boot_a", (Join-Pa
 Invoke-Step "[8/8] 刷入 super 系統分區 (約需 2~4 分鐘，千祈唔好拔線！)..." @("flash", "super", (Join-Path $imgDir "super.img"))
 
 if ($Mode -eq "Clean") {
-    Write-Host "正在格式化用戶資料 (userdata + metadata)..." -ForegroundColor Cyan
-    $wOut = ((& $fb -w 2>&1 | ForEach-Object { Write-Host "$_"; "$_" }) -join "`n")
+    Write-Host "正在清除用戶資料並格式化 metadata (userdata + metadata)..." -ForegroundColor Cyan
+    Invoke-Step "清除 userdata (首次開機由系統自動建立加密 F2FS)..." @("erase", "userdata")
+    Write-Host "格式化 metadata 為全新 ext4..." -ForegroundColor Cyan
+    & $fb format:ext4 metadata
     if ($LASTEXITCODE -ne 0) {
-        Write-Host "fastboot -w 未能直接產生映像，改用安全清除 userdata + metadata (首次開機系統自動格式化)..." -ForegroundColor Yellow
-        Invoke-Step "清除 userdata..." @("erase", "userdata")
+        Write-Host "format:ext4 metadata 未支援，改用 erase metadata..." -ForegroundColor Yellow
         Invoke-Step "清除 metadata..." @("erase", "metadata")
-    } elseif ($wOut -notmatch "Erasing 'metadata'") {
-        Invoke-Step "清除 metadata (防止舊金鑰殘留)..." @("erase", "metadata")
     }
 }
 
