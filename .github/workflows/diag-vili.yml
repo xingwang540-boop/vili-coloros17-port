@@ -1,0 +1,108 @@
+name: Diagnose vili Vendor HALs & Build boot-klog.img
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  diag-vili:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq \
+            erofs-utils llvm gcc-aarch64-linux-gnu libc6-dev-arm64-cross zstd python3
+
+      - name: Download vili base images from base-inputs-v1
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sudo mkdir -p /work/base/img /tmp/diag /mnt/v /mnt/o
+          sudo chown -R "$USER:$USER" /work /tmp/diag
+          mkdir -p /tmp/base_dl
+          gh release download base-inputs-v1 --repo "${{ github.repository }}" --dir /tmp/base_dl
+          cat /tmp/base_dl/vili_base.tar.zst.part-* | tar --zstd -xf - -C /work/base/img
+          rm -rf /tmp/base_dl
+          (cd /work/base/img && sha256sum -c SHA256SUMS.txt)
+
+      - name: Inspect composer-service disassembly and vendor fstab/init rc
+        run: |
+          sudo mount -t erofs -o ro,loop /work/base/img/vendor.img /mnt/v
+          sudo mount -t erofs -o ro,loop /work/base/img/odm.img /mnt/o
+
+          COMP="/mnt/v/bin/hw/vendor.qti.hardware.display.composer-service"
+          {
+            echo "=== MD5 & ELF HEADERS ==="
+            md5sum "$COMP"
+            llvm-readelf -l -S "$COMP"
+            echo "=== COMPUTE VA DELTA & DISASSEMBLE parseCommonCmd (file off 0x28000..0x2b200) ==="
+            python3 - "$COMP" <<'PY'
+          import struct, subprocess, sys
+          d = open(sys.argv[1], "rb").read()
+          e_shoff = struct.unpack_from("<Q", d, 40)[0]
+          e_shentsize, e_shnum, e_shstrndx = struct.unpack_from("<HHH", d, 58)
+          secs = [struct.unpack_from("<IIQQQQIIQQ", d, e_shoff + i * e_shentsize) for i in range(e_shnum)]
+          shstr = secs[e_shstrndx][4]
+          text_addr = text_off = 0
+          for s in secs:
+              end = d.find(b"\x00", shstr + s[0])
+              nm = d[shstr + s[0]:end].decode("utf-8", "ignore")
+              if nm == ".text":
+                  text_addr, text_off = s[3], s[4]
+                  break
+          va_delta = text_addr - text_off
+          print(f".text sh_addr={text_addr:#x} sh_offset={text_off:#x} va_delta={va_delta:#x}")
+          start_va = 0x28000 + va_delta
+          stop_va = 0x2b200 + va_delta
+          print(f"Disassembling VA {start_va:#x} .. {stop_va:#x} (file 0x28000..0x2b200)")
+          sys.stdout.flush()
+          subprocess.run([
+              "llvm-objdump", "-d",
+              f"--start-address={start_va:#x}",
+              f"--stop-address={stop_va:#x}",
+              sys.argv[1],
+          ], check=True)
+          PY
+          } > /tmp/diag/composer_disasm.txt
+
+          {
+            echo "=== VENDOR FSTAB FILES ==="
+            ls -la /mnt/v/etc/fstab* /mnt/o/etc/fstab* 2>/dev/null || true
+            for f in /mnt/v/etc/fstab* /mnt/o/etc/fstab*; do
+              [ -f "$f" ] || continue
+              echo "--- $f ---"
+              cat "$f"
+            done
+            echo "=== VENDOR/ODM INIT SERVICES (early_hal / keymaster / qseecom / cryptfs / gatekeeper / composer / allocator / boot) ==="
+            for root in /mnt/v/etc/init /mnt/o/etc/init; do
+              [ -d "$root" ] || continue
+              grep -rnE -C 8 'early_hal|keymaster|keymint|qseecom|cryptfs|gatekeeper|composer|allocator|mount_all|fstab' "$root" 2>/dev/null || true
+            done
+          } > /tmp/diag/vendor_rc_fstab.txt
+
+          sudo umount /mnt/v /mnt/o
+          ls -lh /tmp/diag/
+
+      - name: Compile static ARM64 init_klog and wrap boot-klog.img
+        run: |
+          aarch64-linux-gnu-gcc -static -Os -Wall -Wextra tools/init_klog.c -o /tmp/init_klog
+          file /tmp/init_klog
+          ls -lh /tmp/init_klog
+          python3 tools/wrap_boot_klog.py /work/base/img/boot.img /tmp/init_klog /tmp/diag/boot-klog.img
+          sha256sum /tmp/diag/boot-klog.img > /tmp/diag/boot-klog.img.sha256
+          cat /tmp/diag/boot-klog.img.sha256
+
+      - name: Upload diagnostic artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: vili-diag
+          path: /tmp/diag/
+          retention-days: 3
