@@ -1,0 +1,2 @@
+/dev/ion	u:object_r:ion_device:s0
+/dev/socket/oplus_dnsproxyd	u:object_r:dnsproxyd_socket:s0

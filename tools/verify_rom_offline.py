@@ -97,6 +97,21 @@ def main() -> None:
     ]
     pctx = [p for p in pctx if Path(p).is_file()]
     subprocess.run(["python3", str(tools / "propctx_check.py"), *pctx], check=True)
+
+    print("=== [Verify 5/5] product_file_contexts /dev/ion & oplus_dnsproxyd ===")
+    pfc = tree / "product/etc/selinux/product_file_contexts"
+    pfc_txt = pfc.read_text(encoding="utf-8", errors="ignore")
+    for req_path, req_ctx in (
+        ("/dev/ion", "u:object_r:ion_device:s0"),
+        ("/dev/socket/oplus_dnsproxyd", "u:object_r:dnsproxyd_socket:s0"),
+    ):
+        ok = any(
+            len(parts) >= 2 and parts[0] == req_path and parts[1] == req_ctx
+            for parts in (l.split() for l in pfc_txt.splitlines())
+        )
+        if not ok:
+            raise SystemExit(f"FAIL: product_file_contexts missing '{req_path} {req_ctx}'")
+    print("  [PASS] product_file_contexts contains /dev/ion (ion_device) & /dev/socket/oplus_dnsproxyd")
     print("=== ALL OFFLINE CHECKS PASSED ===")
 
 

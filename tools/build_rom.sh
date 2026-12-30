@@ -443,6 +443,33 @@ done
 # Dynamically filter & append vili SELinux CIL rules against merged declared types
 VER=$(tr -d '\r\n' < "$TREE/vendor/etc/selinux/plat_sepolicy_vers.txt")
 echo "  vili vendor plat_sepolicy_vers = $VER"
+# Append /dev/ion (ion_device) & /dev/socket/oplus_dnsproxyd (dnsproxyd_socket) in-place to product_file_contexts
+PROD_FC="$TREE/product/etc/selinux/product_file_contexts"
+if [ -f "$PROD_FC" ] && [ -f "$REPO/sepolicy/vili_product_file_contexts" ]; then
+    python3 - "$PROD_FC" "$REPO/sepolicy/vili_product_file_contexts" <<'PY'
+import sys, pathlib
+fc = pathlib.Path(sys.argv[1])
+extra = [l.strip() for l in pathlib.Path(sys.argv[2]).read_text(encoding="utf-8").splitlines() if l.strip()]
+cur = fc.read_text(encoding="utf-8", errors="ignore")
+lines = cur.splitlines()
+added = []
+for e in extra:
+    key = e.split()[0]
+    if not any(l.strip().startswith(key + " ") or l.strip().startswith(key + "\t") for l in lines):
+        lines.append(e)
+        added.append(e)
+if added:
+    with open(fc, "r+", encoding="utf-8") as f:
+        f.write("\n".join(lines) + "\n")
+        f.truncate()
+    print(f"  + appended {len(added)} entries to product_file_contexts: {added}")
+else:
+    print("  product_file_contexts already contains vili entries")
+PY
+else
+    echo "ERROR: Missing product_file_contexts ($PROD_FC) or vili_product_file_contexts!"
+    exit 1
+fi
 CIL_REFS=(
     "$TREE/system/system/etc/selinux/plat_sepolicy.cil"
     "$TREE/system/system/etc/selinux/mapping/${VER}.cil"

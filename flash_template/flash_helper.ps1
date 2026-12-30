@@ -91,12 +91,29 @@ Invoke-Step "[7/8] 刷入 vendor_boot_a..." @("flash", "vendor_boot_a", (Join-Pa
 Invoke-Step "[8/8] 刷入 super 系統分區 (約需 2~4 分鐘，千祈唔好拔線！)..." @("flash", "super", (Join-Path $imgDir "super.img"))
 
 if ($Mode -eq "Clean") {
-    Write-Host "正在清除用戶資料並格式化 metadata (userdata + metadata)..." -ForegroundColor Cyan
+    Write-Host "正在清除用戶資料並初始化全新 ext4 metadata (userdata + metadata)..." -ForegroundColor Cyan
     Invoke-Step "清除 userdata (首次開機由系統自動建立加密 F2FS)..." @("erase", "userdata")
-    Write-Host "格式化 metadata 為全新 ext4..." -ForegroundColor Cyan
-    & $fb format:ext4 metadata
-    if ($LASTEXITCODE -ne 0) {
-        Write-Host "format:ext4 metadata 未支援，改用 erase metadata..." -ForegroundColor Yellow
+    $mke2fs = Join-Path $ptDir "mke2fs.exe"
+    $tmpMeta = Join-Path $env:TEMP ("vili_metadata_empty_" + $PID + ".img")
+    $metaOk = $false
+    if (Test-Path -LiteralPath $mke2fs) {
+        try {
+            Write-Host "建立 16 MiB 全新 ext4 metadata 映像..." -ForegroundColor Cyan
+            $fs = [System.IO.File]::Create($tmpMeta)
+            $fs.SetLength(16777216)
+            $fs.Dispose()
+            $env:MKE2FS_CONFIG = Join-Path $ptDir "mke2fs.conf"
+            & $mke2fs -t ext4 -b 4096 -F $tmpMeta
+            if ($LASTEXITCODE -eq 0) {
+                Invoke-Step "寫入全新 ext4 metadata..." @("flash", "metadata", $tmpMeta)
+                $metaOk = $true
+            }
+        } finally {
+            Remove-Item -LiteralPath $tmpMeta -Force -ErrorAction SilentlyContinue
+        }
+    }
+    if (-not $metaOk) {
+        Write-Host "mke2fs 未能建立映像，改用 erase metadata..." -ForegroundColor Yellow
         Invoke-Step "清除 metadata..." @("erase", "metadata")
     }
 }
