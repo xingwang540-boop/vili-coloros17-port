@@ -10,8 +10,7 @@ for f in vbmeta.img vbmeta_system.img dtbo.img boot.img vendor_boot.img super.im
     [ -f "$IMG/$f" ] || { echo "ERROR: missing $IMG/$f"; exit 1; }
 done
 
-echo "Waiting for Fastboot device..."
-fastboot wait-for-device
+echo "Waiting for Fastboot device and checking product..."
 PROD=$(fastboot getvar product 2>&1 | awk -F': ' '/^product:/{print $2}' | tr -d '\r\n ')
 echo "Detected product: $PROD"
 if [ "$PROD" != "vili" ]; then

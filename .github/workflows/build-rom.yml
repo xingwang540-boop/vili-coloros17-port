@@ -129,10 +129,11 @@ jobs:
           cp /work/base/img/SukiSU_Nova.apk "$PKG/extras/"
           cp /work/donor/donor_meta.txt "$PKG/extras/DONOR_INFO.txt" || true
 
-          # Copy dummy-proof flash scripts & guide
-          cp flash_template/* "$PKG/"
+          # Copy dummy-proof flash scripts & guide (exclude 0_Merge_and_Extract.bat which lives at release root)
+          cp flash_template/0_必睇_三步傻瓜刷機教學.txt "$PKG/"
+          cp flash_template/1_*.bat flash_template/2_*.bat flash_template/flash_helper.ps1 flash_template/Flash_Linux_macOS.sh "$PKG/"
           chmod +x "$PKG/Flash_Linux_macOS.sh"
-          # Ensure Windows CRLF on .bat files
+          # Ensure Windows CRLF on .bat files (preserve UTF-8 BOM on flash_helper.ps1)
           sed -i 's/\r$//' "$PKG"/*.bat
           sed -i 's/$/\r/' "$PKG"/*.bat
 
