@@ -230,18 +230,18 @@ jobs:
               cur_lines = []
               cur_name = ""
               matched = 0
-              def flush():
-                  nonlocal matched
-                  if cur_match and cur_lines and matched < 150:
-                      matched += 1
-                      for cl in cur_lines[:15]:
+              def flush(is_match, buf, count):
+                  if is_match and buf and count < 150:
+                      count += 1
+                      for cl in buf[:15]:
                           print(" ", cl)
-                      if len(cur_lines) > 15:
-                          print(f"   ... ({len(cur_lines)-15} more lines)")
+                      if len(buf) > 15:
+                          print(f"   ... ({len(buf)-15} more lines)")
+                  return count
               for l in lines:
                   m = res_hdr.match(l)
                   if m:
-                      flush()
+                      matched = flush(cur_match, cur_lines, matched)
                       cur_name = m.group(1)
                       if name_re.search(cur_name) and not skip_re.search(cur_name):
                           cur_match = True
@@ -251,12 +251,12 @@ jobs:
                           cur_lines = []
                   elif cur_match:
                       if l.startswith("Package ") or l.startswith("  type "):
-                          flush()
+                          matched = flush(cur_match, cur_lines, matched)
                           cur_match = False
                           cur_lines = []
                       else:
                           cur_lines.append(l)
-              flush()
+              matched = flush(cur_match, cur_lines, matched)
               print(f"  [matched resources: {matched}]")
           PY
 
