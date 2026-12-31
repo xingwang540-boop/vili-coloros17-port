@@ -1,4 +1,4 @@
-name: Audit Built Baseline ROM (Display, Overlays, Not-Support, About Device, secilc)
+name: Deep Audit v2 Built Baseline ROM (secilc, Display, Not-Support, About Device, CPU Scan)
 
 on:
   workflow_dispatch:
@@ -7,9 +7,9 @@ permissions:
   contents: read
 
 jobs:
-  audit-vili:
+  audit-vili-v2:
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 20
 
     steps:
       - name: Checkout repository
@@ -19,10 +19,11 @@ jobs:
         run: |
           sudo apt-get update -qq
           sudo apt-get install -y -qq \
-            erofs-utils attr zstd qemu-user-static python3 unzip aapt curl git
+            erofs-utils attr zstd qemu-user-static python3 unzip aapt curl git llvm openjdk-21-jre-headless
           mkdir -p /opt/otatools/bin /opt/otatools/lib64
           curl -fsSL "https://raw.githubusercontent.com/toraidl/coloros_port/HEAD/otatools/bin/aapt2" -o /opt/otatools/bin/aapt2
           chmod +x /opt/otatools/bin/aapt2
+          curl -fsSL "https://raw.githubusercontent.com/toraidl/coloros_port/HEAD/bin/apktool/baksmali-3.0.5.jar" -o /opt/otatools/baksmali.jar
           git clone --depth=1 --filter=blob:none --sparse https://github.com/toraidl/coloros_port.git /tmp/cos_otatools
           git -C /tmp/cos_otatools sparse-checkout set otatools/lib64
           cp -a /tmp/cos_otatools/otatools/lib64/* /opt/otatools/lib64/
@@ -30,6 +31,7 @@ jobs:
           echo "/opt/otatools/lib64" | sudo tee /etc/ld.so.conf.d/otatools.conf >/dev/null
           sudo ldconfig
           echo "/opt/otatools/bin" >> "$GITHUB_PATH"
+          ls -lh /opt/otatools/bin/aapt2 /opt/otatools/baksmali.jar
 
       - name: Download built-baseline-v1 + base-inputs-v1 and mount RO
         env:
@@ -37,7 +39,7 @@ jobs:
         run: |
           sudo mkdir -p /work/built /work/base
           sudo chown -R "$USER:$USER" /work
-          mkdir -p /tmp/dl_built /tmp/dl_base /tmp/audit
+          mkdir -p /tmp/dl_built /tmp/dl_base /tmp/audit2
           gh release download built-baseline-v1 --repo "${{ github.repository }}" --dir /tmp/dl_built
           cat /tmp/dl_built/built_baseline.tar.zst.part-* | tar --zstd -xf - -C /work/built
           rm -rf /tmp/dl_built
@@ -55,58 +57,18 @@ jobs:
           sudo mount -t erofs -o ro,loop /work/base/product.img /mnt/bp
           ls -lh /work/built /work/base
 
-      - name: Audit 01 - XML validity, my_* mount layout, and secilc -c 31 su test
+      - name: Audit 01 - secilc -c 31/32/33 dev_adb test & my_* / mnt/vendor deep inspect
         run: |
           {
-            echo "=== 1. XML SYNTAX CHECK across my_*/etc, product/etc, system_ext/etc ==="
-            sudo python3 - <<'PY'
-          import os, xml.etree.ElementTree as ET
-          roots = ["/mnt/p/etc", "/mnt/se/etc"]
-          for nm in sorted(os.listdir("/mnt/s")):
-              if nm.startswith("my_"):
-                  p = f"/mnt/s/{nm}/etc"
-                  if os.path.isdir(p):
-                      roots.append(p)
-          bad = 0; total = 0
-          for r in roots:
-              for dp, dns, fns in os.walk(r):
-                  for fn in fns:
-                      if not fn.endswith(".xml"):
-                          continue
-                      fp = os.path.join(dp, fn)
-                      total += 1
-                      try:
-                          ET.parse(fp)
-                      except Exception as e:
-                          bad += 1
-                          print(f"XML_ERROR: {fp}: {e}")
-          print(f"XML_CHECK_SUMMARY: total={total} errors={bad}")
-          PY
-
-            echo ""
-            echo "=== 2. /mnt/s top-level my_* and mnt layout ==="
-            ls -la /mnt/s/mnt /mnt/s/mnt/vendor 2>/dev/null || true
-            ls -ld /mnt/s/my_* /mnt/v/etc/vintf 2>/dev/null || true
-            for d in /mnt/s/my_*; do
-              [ -d "$d" ] || continue
-              echo "--- $d subdirs ---"
-              ls -la "$d" 2>/dev/null || true
-              for sub in app priv-app lib lib64 overlay product_overlay; do
-                if [ -d "$d/$sub" ]; then
-                  echo "  [$sub] ($(ls -1 "$d/$sub" 2>/dev/null | wc -l) entries):"
-                  ls -1 "$d/$sub" 2>/dev/null | head -n 40
-                fi
-              done
-            done
-
-            echo ""
-            echo "=== 3. SECILC -c 31 TEST FOR product_dev_adb.img (typepermissive su) ==="
-            sudo rm -rf /tmp/rt_apex /tmp/sec_test
+            echo "=== 1A. SECILC -c 31/32/33 TEST FOR product_dev_adb.img (typepermissive su) ==="
+            sudo rm -rf /tmp/rt_apex /tmp/sec_test /tmp/sec_test_prod.cil
             sudo mkdir -p /tmp/rt_apex /tmp/sec_test/{system,system_ext,product,vendor,odm,tmp,dev,usr/bin,apex/com.android.runtime}
             sudo cp /usr/bin/qemu-aarch64-static /tmp/sec_test/usr/bin/qemu-aarch64-static
             sudo chmod 755 /tmp/sec_test/usr/bin/qemu-aarch64-static
-            sudo unzip -q -o /mnt/s/system/apex/com.android.runtime.apex apex_payload.img -d /tmp/rt_apex
-            sudo mount -o ro,loop /tmp/rt_apex/apex_payload.img /tmp/sec_test/apex/com.android.runtime
+            if [ -f /mnt/s/system/apex/com.android.runtime.apex ]; then
+              sudo unzip -q -o /mnt/s/system/apex/com.android.runtime.apex apex_payload.img -d /tmp/rt_apex
+              sudo mount -o ro,loop /tmp/rt_apex/apex_payload.img /tmp/sec_test/apex/com.android.runtime
+            fi
             sudo mount --bind /mnt/s/system /tmp/sec_test/system
             sudo mount --bind /mnt/se /tmp/sec_test/system_ext
             sudo mount --bind /mnt/p /tmp/sec_test/product
@@ -128,272 +90,671 @@ jobs:
             sudo cp /tmp/sec_test_prod.cil /tmp/sec_test/tmp/test_prod.cil
             VER=$(tr -d '\r\n' < /mnt/v/etc/selinux/plat_sepolicy_vers.txt)
             echo "plat_sepolicy_vers=$VER"
-            set +e
-            sudo chroot /tmp/sec_test /usr/bin/qemu-aarch64-static /system/bin/secilc \
-              -m -M true -G -N -c 31 \
-              /system/etc/selinux/plat_sepolicy.cil \
-              /system/etc/selinux/mapping/${VER}.cil \
-              /system/etc/selinux/mapping/${VER}.compat.cil \
-              /system_ext/etc/selinux/system_ext_sepolicy.cil \
-              /system_ext/etc/selinux/mapping/${VER}.cil \
-              /system_ext/etc/selinux/mapping/${VER}.compat.cil \
-              /tmp/test_prod.cil \
-              /product/etc/selinux/mapping/${VER}.cil \
-              /vendor/etc/selinux/plat_pub_versioned.cil \
-              /vendor/etc/selinux/vendor_sepolicy.cil \
-              /odm/etc/selinux/odm_sepolicy.cil \
-              -o /tmp/sepolicy_dev_31 -f /dev/null 2>&1
-            EC=$?
-            echo "SECILC_DEV_ADB_EXIT=$EC"
-            [ -f /tmp/sec_test/tmp/sepolicy_dev_31 ] && ls -lh /tmp/sec_test/tmp/sepolicy_dev_31
-            set -e
+            CIL_CANDS=(
+              "/mnt/s/system/etc/selinux/plat_sepolicy.cil:/system/etc/selinux/plat_sepolicy.cil"
+              "/mnt/s/system/etc/selinux/mapping/${VER}.cil:/system/etc/selinux/mapping/${VER}.cil"
+              "/mnt/s/system/etc/selinux/mapping/${VER}.compat.cil:/system/etc/selinux/mapping/${VER}.compat.cil"
+              "/mnt/se/etc/selinux/system_ext_sepolicy.cil:/system_ext/etc/selinux/system_ext_sepolicy.cil"
+              "/mnt/se/etc/selinux/mapping/${VER}.cil:/system_ext/etc/selinux/mapping/${VER}.cil"
+              "/mnt/se/etc/selinux/mapping/${VER}.compat.cil:/system_ext/etc/selinux/mapping/${VER}.compat.cil"
+              "/tmp/sec_test_prod.cil:/tmp/test_prod.cil"
+              "/mnt/p/etc/selinux/mapping/${VER}.cil:/product/etc/selinux/mapping/${VER}.cil"
+              "/mnt/v/etc/selinux/plat_pub_versioned.cil:/vendor/etc/selinux/plat_pub_versioned.cil"
+              "/mnt/v/etc/selinux/vendor_sepolicy.cil:/vendor/etc/selinux/vendor_sepolicy.cil"
+              "/mnt/o/etc/selinux/odm_sepolicy.cil:/odm/etc/selinux/odm_sepolicy.cil"
+            )
+            CIL_ARGS=()
+            for pair in "${CIL_CANDS[@]}"; do
+              host_f="${pair%%:*}"
+              ch_f="${pair#*:}"
+              if [ -f "$host_f" ]; then
+                echo "  [INCLUDE] $ch_f"
+                CIL_ARGS+=("$ch_f")
+              else
+                echo "  [SKIP-ABSENT] $ch_f"
+              fi
+            done
+            for pver in 31 32 33; do
+              set +e
+              sudo chroot /tmp/sec_test /usr/bin/qemu-aarch64-static /system/bin/secilc \
+                -m -M true -G -N -c "$pver" \
+                "${CIL_ARGS[@]}" \
+                -o "/tmp/sepolicy_dev_${pver}" -f /dev/null 2>&1
+              EC=$?
+              echo "SECILC_DEV_ADB_C${pver}_EXIT=$EC"
+              [ -f "/tmp/sec_test/tmp/sepolicy_dev_${pver}" ] && ls -lh "/tmp/sec_test/tmp/sepolicy_dev_${pver}"
+              set -e
+            done
             for d in /tmp/sec_test/dev /tmp/sec_test/odm /tmp/sec_test/vendor /tmp/sec_test/product /tmp/sec_test/system_ext /tmp/sec_test/system /tmp/sec_test/apex/com.android.runtime; do
               mountpoint -q "$d" && sudo umount "$d" || true
             done
             sudo rm -rf /tmp/rt_apex /tmp/sec_test /tmp/sec_test_prod.cil
-          } > /tmp/audit/01_xml_and_my_mounts.txt
 
-      - name: Audit 02 - Display overlays, rounded corners, cutouts, and build.prop files
-        run: |
-          {
-            echo "=== 1. ALL OVERLAY APKs ==="
-            for r in /mnt/s/my_*/overlay /mnt/p/overlay /mnt/se/overlay /mnt/bp/overlay; do
-              [ -d "$r" ] || continue
-              echo "--- $r ---"
-              find "$r" -name "*.apk" -exec ls -lh {} + 2>/dev/null | sort -k9
+            echo ""
+            echo "=== 1B. /mnt/vendor & my_* MOUNT HANDLING ==="
+            ls -la /mnt/s/mnt 2>/dev/null || true
+            ls -la /mnt/s/mnt/vendor 2>/dev/null || echo "(no /mnt/s/mnt/vendor)"
+            echo "--- grep init rc files ---"
+            grep -rnE '/mnt/vendor|my_stock|my_product|product_overlay|overlay-overlay|tmpfs.*/mnt' \
+              /mnt/s/system/etc/init /mnt/se/etc/init /mnt/v/etc/init 2>/dev/null | head -n 150 || true
+
+            echo ""
+            echo "=== 1C. product_overlay, non_overlay, and my_product/vendor CONTENTS ==="
+            find /mnt/s/my_product/product_overlay /mnt/s/my_product/non_overlay /mnt/s/my_stock/non_overlay /mnt/s/my_product/vendor \
+              -maxdepth 4 -ls 2>/dev/null || true
+            echo "--- my_product/product_overlay/etc/permissions/*.xml ---"
+            for xf in /mnt/s/my_product/product_overlay/etc/permissions/*.xml; do
+              [ -f "$xf" ] || continue
+              echo ">>> $xf <<<"
+              head -n 80 "$xf" || true
             done
 
             echo ""
-            echo "=== 2. AAPT2 DUMP OF RELEVANT DISPLAY / CORNER / CUTOUT / FOLD / VILI OVERLAYS ==="
-            for r in /mnt/s/my_*/overlay /mnt/p/overlay /mnt/se/overlay /mnt/bp/overlay; do
-              [ -d "$r" ] || continue
-              find "$r" -name "*.apk" | sort | while read -r apk; do
-                bn=$(basename "$apk")
-                if echo "$bn" | grep -qiE 'display|cutout|corner|round|framework|SystemUI|238|239|240|242|OP|fold|screen|vili|infinity|android|oplus'; then
-                  echo ">>> OVERLAY: $apk <<<"
-                  /opt/otatools/bin/aapt2 dump badging "$apk" 2>/dev/null | head -n 5 || true
-                  /opt/otatools/bin/aapt2 dump xmltree "$apk" --file AndroidManifest.xml 2>/dev/null | grep -E 'package=|targetPackage|isStatic|priority|requiredSystemProperty' | head -n 15 || true
-                  /opt/otatools/bin/aapt2 dump resources "$apk" 2>/dev/null | grep -E -A 2 'config_mainBuiltInDisplayCutout|config_secondaryBuiltInDisplayCutout|rounded_corner|status_bar_height|fold|displayUniqueId|screen|aspect|resolution|density|notch|hole|hetero|config_maskMainBuiltInDisplayCutout|config_displayCutout|config_corner|radius|corner' | head -n 80 || true
-                fi
-              done
-            done
-
-            echo ""
-            echo "=== 3. FULL /mnt/s/my_product/build.prop ==="
-            cat /mnt/s/my_product/build.prop 2>/dev/null || true
-
-            echo ""
-            echo "=== 4. FULL /mnt/s/my_manifest/build.prop ==="
-            cat /mnt/s/my_manifest/build.prop 2>/dev/null || true
-
-            echo ""
-            echo "=== 5. FILTERED BUILD.PROPS ACROSS ALL PARTITIONS ==="
-            for f in /mnt/s/system/build.prop /mnt/s/my_*/build.prop /mnt/se/etc/build.prop /mnt/p/etc/build.prop /mnt/v/build.prop /mnt/o/etc/build.prop; do
-              [ -f "$f" ] || continue
-              echo "--- $f ---"
-              grep -iE 'display|density|rc\.|round|corner|cutout|hole|hetero|resolution|fold|tablet|screen|brand|model|manufacturer|market|device|name|region|prj|ota|oplusrom|ro\.sf\.|ro\.config\.|product\.|vrr|ltpo|adfr|refresh|dpi|lcd' "$f" || true
-            done
-          } > /tmp/audit/02_display_overlays_and_props.txt
-
-      - name: Audit 03 - 'not support' / '不支持' system app scan and feature XMLs
-        run: |
-          sudo python3 - <<'PY' > /tmp/audit/03_not_support_search.txt
-          import os, zipfile, re
-
-          print("=== 1. ALL APKS IN /my_*, /system, /system_ext, /product ===")
-          scan_roots = [
-              "/mnt/s/system/app", "/mnt/s/system/priv-app",
-              "/mnt/se/app", "/mnt/se/priv-app",
-              "/mnt/p/app", "/mnt/p/priv-app",
-          ]
-          for nm in sorted(os.listdir("/mnt/s")):
-              if nm.startswith("my_"):
-                  for sub in ("app", "priv-app", "del-app"):
-                      d = f"/mnt/s/{nm}/{sub}"
-                      if os.path.isdir(d):
-                          scan_roots.append(d)
-          apk_list = []
-          for r in scan_roots:
-              if not os.path.isdir(r):
-                  continue
-              items = []
-              for dp, dns, fns in os.walk(r):
-                  for fn in fns:
-                      if fn.endswith(".apk"):
-                          items.append(os.path.join(dp, fn))
-                          apk_list.append(os.path.join(dp, fn))
-              print(f"  {r}: {len(items)} APKs")
-              if "/my_" in r:
-                  for it in sorted(items)[:50]:
-                      print(f"    {it}")
-
-          print("\n=== 2. SEARCH FOR 'not support' / 'Not support' / '不支持' IN KEY JARS & APKS ===")
-          needles = [
-              re.compile(rb"[\x20-\x7e]{0,40}not support[\x20-\x7e]{0,60}", re.I),
-              re.compile(rb"[\x20-\x7e]{0,20}(?:\xe4\xb8\x8d\xe6\x94\xaf\xe6\x8c\x81|\xe6\x9a\x82\xe4\xb8\x8d\xe6\x94\xaf\xe6\x8c\x81)[\x20-\x7e]{0,30}"),
-          ]
-          key_targets = []
-          for d in ["/mnt/s/system/framework", "/mnt/se/framework"]:
-              if os.path.isdir(d):
-                  for fn in sorted(os.listdir(d)):
-                      if fn.endswith(".jar") and any(k in fn.lower() for k in ["oplus", "framework", "services", "color"]):
-                          key_targets.append(os.path.join(d, fn))
-          app_re = re.compile(r"launcher|settings|systemui|gallery|photos|clock|alarm|calculat|calendar|note|weather|filemanager|music|record|dialer|contact|mms|sms|camera|theme|store|market|browser|safety|security", re.I)
-          for ap in sorted(apk_list):
-              if app_re.search(os.path.basename(ap)):
-                  key_targets.append(ap)
-
-          for tp in key_targets:
-              hits = set()
-              try:
-                  with zipfile.ZipFile(tp, "r") as zf:
-                      for nm in zf.namelist():
-                          if not (nm.endswith(".dex") or nm == "resources.arsc"):
-                              continue
-                          data = zf.read(nm)
-                          for pat in needles:
-                              for m in pat.finditer(data):
-                                  s = m.group(0).decode("utf-8", "ignore").strip()
-                                  # Filter overly noisy generic HTTP/MIME/camera codec strings
-                                  if len(s) < 6 or any(skip in s.lower() for skip in ["ssl", "tls", "charset", "encoding", "cipher", "codec", "mime", "http", "algorithm"]):
-                                      continue
-                                  if any(k in s.lower() for k in ["not support", "不支持"]):
-                                      hits.add(f"[{nm}] {s[:110]}")
-                                  if len(hits) >= 25:
-                                      break
-                          if len(hits) >= 25:
-                              break
-              except Exception as e:
-                  print(f"ERR {tp}: {e}")
-              if hits:
-                  # Prioritize brand/device/region/oplus/app-level hits
-                  prio = [h for h in sorted(hits) if any(w in h.lower() for w in ["device", "model", "region", "country", "brand", "oplus", "oneplus", "app", "this ", "current", "feature", "system", "version", "os", "fold", "pad", "tablet", "不支持", "暂不支持"])]
-                  show = prio[:12] if prio else sorted(hits)[:8]
-                  print(f"TARGET: {tp} (total={len(hits)})")
-                  for h in show:
-                      print(f"  {h}")
-
-          print("\n=== 3. CHECK my_*/etc/permissions & extension XMLs FOR fold / tablet / brand / region / model / device ===")
-          pat_xml = re.compile(r"fold|tablet|pad\b|23821|23893|PJZ110|OP5D0DL1|brand|manufacturer|oplus\.hardware\.type", re.I)
-          for nm in sorted(os.listdir("/mnt/s")):
-              if not nm.startswith("my_"):
-                  continue
-              for sub in ("etc/permissions", "etc/extension", "etc/sysconfig"):
-                  d = f"/mnt/s/{nm}/{sub}"
-                  if not os.path.isdir(d):
-                      continue
-                  for dp, dns, fns in os.walk(d):
-                      for fn in sorted(fns):
-                          if not fn.endswith(".xml"):
-                              continue
-                          fp = os.path.join(dp, fn)
-                          try:
-                              txt = open(fp, encoding="utf-8", errors="ignore").read()
-                          except Exception:
-                              continue
-                          matches = [l.strip() for l in txt.splitlines() if pat_xml.search(l)]
-                          if matches:
-                              print(f"  XML {fp} ({len(matches)} matches):")
-                              for ml in matches[:10]:
-                                  print(f"    {ml[:160]}")
-          PY
-
-      - name: Audit 04 - VINTF manifests, Settings.apk About Device hooks, and init my_* mounting
-        run: |
-          {
-            echo "=== 1. VINTF MANIFESTS (ALL vendor.oplus.hardware.* STILL DECLARED) ==="
-            for f in /mnt/s/system/etc/vintf/*.xml /mnt/s/system/etc/vintf/manifest/*.xml \
-                     /mnt/se/etc/vintf/*.xml /mnt/se/etc/vintf/manifest/*.xml \
-                     /mnt/p/etc/vintf/*.xml /mnt/p/etc/vintf/manifest/*.xml \
-                     /mnt/s/my_*/etc/vintf/*.xml /mnt/s/my_*/etc/vintf/manifest/*.xml; do
-              [ -f "$f" ] || continue
-              echo "--- $f ---"
-              grep -nE 'vendor\.oplus\.hardware\.|<name>|<fqname>' "$f" || true
-            done
-
-            echo ""
-            echo "=== 2. CHECK /mnt/s/system/framework & Settings.apk FOR AboutDevice / DeviceInfo / NotSupport ==="
-            python3 - <<'PY'
-          import os, zipfile, re
-          s_apk = "/mnt/se/priv-app/Settings/Settings.apk"
-          if not os.path.isfile(s_apk):
-              for dp, dns, fns in os.walk("/mnt/s"):
-                  if "Settings.apk" in fns and "priv-app" in dp:
-                      s_apk = os.path.join(dp, "Settings.apk"); break
-          print(f"Settings APK: {s_apk} ({os.path.getsize(s_apk):,} bytes)")
-          pats = [
-              ("About/DeviceInfo classes", re.compile(rb"Lcom/(?:oplus|android)/settings/[^\x00;]*(?:AboutDevice|MyDeviceInfo|DeviceInfo|VersionInfo|OtaUpdate|HardwareInfo|Processor|DeviceName|RamExpand)[^\x00;]*;")),
-              ("Oplus HAL refs", re.compile(rb"vendor\.oplus\.hardware\.[A-Za-z0-9._/]+")),
-              ("OTA/Cota/RomUpdate refs", re.compile(rb"com\.oplus\.(?:ota|cota|romupdate|sau)[A-Za-z0-9._/]*")),
-              ("Service/wait refs", re.compile(rb"IOplus[A-Za-z0-9]+")),
-          ]
-          with zipfile.ZipFile(s_apk, "r") as zf:
-              for label, pat in pats:
-                  found = set()
-                  for nm in zf.namelist():
-                      if nm.endswith(".dex"):
-                          for m in pat.finditer(zf.read(nm)):
-                              found.add(m.group(0).decode("utf-8", "ignore"))
-                  print(f"\n[{label}] ({len(found)} unique):")
-                  for x in sorted(found)[:60]:
-                      print(f"  {x}")
-          PY
-
-            echo ""
-            echo "=== 3. CHECK OPLUS INIT RC FILES FOR my_* / mnt/vendor / overlayfs / ro.product ==="
-            grep -rnE 'my_product|my_manifest|my_stock|my_region|my_heytap|my_bigball|overlay-overlay|mnt/vendor/my_|product/overlay' \
-              /mnt/s/system/etc/init /mnt/se/etc/init /mnt/p/etc/init /mnt/s/my_*/etc/init 2>/dev/null | head -n 120 || true
-
-            echo ""
-            echo "=== 4. CHECK OPLUS 'checkSupport' / 'isNotSupport' / 'ro.product.brand' IN oplus-framework/services ==="
-            python3 - <<'PY'
-          import os, zipfile, re
-          for jar in [
-              "/mnt/s/system/framework/oplus-framework.jar",
-              "/mnt/s/system/framework/oplus-services.jar",
-              "/mnt/s/system/framework/framework.jar",
-              "/mnt/s/system/framework/services.jar",
-          ]:
-              if not os.path.isfile(jar):
-                  continue
-              hits = set()
+            echo "=== 1D. PackageManager & init BINARY INSPECTION FOR /my_stock & /mnt/vendor/my_* ==="
+            sudo python3 - <<'PY'
+          import zipfile, re
+          pat = re.compile(rb"[\x20-\x7e]{0,60}(?:my_stock|my_product|my_heytap|my_region|my_bigball|mnt/vendor/my_|product_overlay|del-app|ScanPartition)[\x20-\x7e]{0,60}")
+          cls_pat = re.compile(rb"L[^\x00;]*(?:ScanPartition|OplusPackageManager|PartitionScan|ExtPartition)[^\x00;]*;")
+          for jar in ["/mnt/s/system/framework/services.jar", "/mnt/s/system/framework/oplus-services.jar"]:
+              print(f"--- JAR: {jar} ---")
+              hits = set(); clss = set()
               with zipfile.ZipFile(jar, "r") as zf:
                   for nm in zf.namelist():
                       if not nm.endswith(".dex"):
                           continue
                       d = zf.read(nm)
-                      for pat in [
-                          rb"ro\.product\.(?:brand|manufacturer|device|model|name)",
-                          rb"PJZ110|OP5D0DL1|23821|23893",
-                          rb"oplus\.hardware\.type\.fold",
-                          rb"This (?:device|app|feature) is not support[a-zA-Z0-9 .,'-]{0,40}",
-                          rb"isSupport[A-Za-z]{0,25}(?:Brand|Model|Device|Region|Fold)",
-                      ]:
-                          for m in re.finditer(pat, d):
-                              hits.add(m.group(0).decode("utf-8", "ignore"))
-              if hits:
-                  print(f"JAR {jar}:")
-                  for h in sorted(hits)[:40]:
-                      print(f"  {h}")
+                      for m in pat.finditer(d):
+                          s = m.group(0).decode("utf-8", "ignore").strip()
+                          if len(s) >= 6:
+                              hits.add(f"[{nm}] {s[:130]}")
+                      for m in cls_pat.finditer(d):
+                          clss.add(f"[{nm}] {m.group(0).decode('utf-8', 'ignore')}")
+              print(f"  Classes ({len(clss)}):")
+              for c in sorted(clss)[:60]:
+                  print("   ", c)
+              print(f"  Strings ({len(hits)}):")
+              for h in sorted(hits)[:100]:
+                  print("   ", h)
+          PY
+            echo "--- strings /mnt/s/system/bin/init ---"
+            strings /mnt/s/system/bin/init | grep -E 'my_stock|my_product|mnt/vendor/my_|product_overlay|overlay-overlay|fs_mgr_mount_overlayfs' | head -n 120 || true
+          } > /tmp/audit2/01_secilc_and_my_mounts_deep.txt
+
+      - name: Audit 02 - Display cutout, rounded corners, status bar, and my_product UI configs
+        run: |
+          {
+            echo "=== 2A. TARGETED AAPT2 RESOURCE DUMP ==="
+            sudo python3 - <<'PY'
+          import os, re, subprocess, glob
+
+          apks = [
+              "/mnt/bp/overlay/framework-res__infinity_vili__auto_generated_rro_product.apk",
+              "/mnt/s/system/framework/framework-res.apk",
+          ]
+          for r in ["/mnt/s/system/framework", "/mnt/se/framework", "/mnt/s/my_stock/overlay"]:
+              if os.path.isdir(r):
+                  for dp, dns, fns in os.walk(r):
+                      for fn in sorted(fns):
+                          if "oplus" in fn.lower() and "framework" in fn.lower() and "res" in fn.lower() and fn.endswith(".apk"):
+                              apks.append(os.path.join(dp, fn))
+          apks += [
+              "/mnt/s/my_product/overlay/com.android.SystemUIResOverlay.23821.apk",
+              "/mnt/s/my_product/overlay/oplus_framework_res_rro_oneplus.apk",
+              "/mnt/s/my_product/overlay/framework_res_overlay.network.23821.apk",
+              "/mnt/s/my_stock/overlay/OplusFwkResOverlay/OplusFwkResOverlay.apk",
+              "/mnt/s/my_stock/overlay/OplusSystemuiResOverlay/OplusSystemuiResOverlay.apk",
+              "/mnt/p/overlay/ViliFrameworkOverlay/ViliFrameworkOverlay.apk",
+              "/mnt/p/overlay/FrameworksResCommon_Sys.apk",
+              "/mnt/p/overlay/SystemUIResCommon_Sys.apk",
+          ]
+          seen = set()
+          name_re = re.compile(r"(?i)(rounded_corner|cutout|status_bar_height|displayShape|display_shape|navigation_bar_height|refreshRate|RefreshRate|brightness|sfps|powerbutton|notch|hole|hetero|fold|displayUniqueId|screen|aspect|threekey|corner|radius)")
+          res_hdr = re.compile(r"^\s*resource\s+0x[0-9a-fA-F]+\s+(\S+)")
+          skip_re = re.compile(r"(?i)(device_config|default_device_config)")
+
+          for apk in apks:
+              if apk in seen or not os.path.isfile(apk):
+                  continue
+              seen.add(apk)
+              print(f"\n>>> APK: {apk} ({os.path.getsize(apk):,} bytes) <<<")
+              b = subprocess.run(["/opt/otatools/bin/aapt2", "dump", "xmltree", apk, "--file", "AndroidManifest.xml"], capture_output=True, text=True)
+              for l in b.stdout.splitlines():
+                  if any(k in l for k in ["package=", "targetPackage", "isStatic", "priority", "requiredSystemProperty", "hasCode"]):
+                      print("  M:", l.strip())
+              r = subprocess.run(["/opt/otatools/bin/aapt2", "dump", "resources", apk], capture_output=True, text=True, errors="replace")
+              if r.returncode != 0:
+                  print(f"  aapt2 dump resources rc={r.returncode}: {r.stderr[:200]}")
+                  continue
+              lines = r.stdout.splitlines()
+              cur_match = False
+              cur_lines = []
+              cur_name = ""
+              matched = 0
+              def flush():
+                  nonlocal matched
+                  if cur_match and cur_lines and matched < 150:
+                      matched += 1
+                      for cl in cur_lines[:15]:
+                          print(" ", cl)
+                      if len(cur_lines) > 15:
+                          print(f"   ... ({len(cur_lines)-15} more lines)")
+              for l in lines:
+                  m = res_hdr.match(l)
+                  if m:
+                      flush()
+                      cur_name = m.group(1)
+                      if name_re.search(cur_name) and not skip_re.search(cur_name):
+                          cur_match = True
+                          cur_lines = [l]
+                      else:
+                          cur_match = False
+                          cur_lines = []
+                  elif cur_match:
+                      if l.startswith("Package ") or l.startswith("  type "):
+                          flush()
+                          cur_match = False
+                          cur_lines = []
+                      else:
+                          cur_lines.append(l)
+              flush()
+              print(f"  [matched resources: {matched}]")
           PY
 
             echo ""
-            echo "=== 5. CHECK /mnt/s/system/etc/selinux/plat_sepolicy_vers / overlayfs / fstab in system ==="
-            ls -la /mnt/s/system/etc/fstab* /mnt/s/system/etc/init/hw/ 2>/dev/null || true
-            ls -la /mnt/s/my_product/etc/ 2>/dev/null | head -n 50 || true
-            ls -la /mnt/s/my_product/overlay/ 2>/dev/null || true
-          } > /tmp/audit/04_about_device_and_vintf.txt
+            echo "=== 2B. FULL ViliFrameworkOverlay.apk AndroidManifest.xml ==="
+            /opt/otatools/bin/aapt2 dump xmltree /mnt/p/overlay/ViliFrameworkOverlay/ViliFrameworkOverlay.apk --file AndroidManifest.xml 2>&1 || true
+
+            echo ""
+            echo "=== 2C. my_product/etc UI/DISPLAY/FOLD/LAUNCHER/SETTINGS CONFIGS ==="
+            for d in \
+              /mnt/s/my_product/etc/com.android.systemui \
+              /mnt/s/my_product/etc/com.android.launcher \
+              /mnt/s/my_product/etc/launcher \
+              /mnt/s/my_product/etc/settings \
+              /mnt/s/my_product/etc/permissions \
+              /mnt/s/my_product/etc/extension; do
+              echo "--- DIR: $d ---"
+              find "$d" -maxdepth 3 -ls 2>/dev/null || echo "(absent)"
+            done
+            echo "--- Matching XML lines ---"
+            sudo python3 - <<'PY'
+          import os, re
+          pat = re.compile(r"(?i)(fold|largescreen|tablet|compact|windowmode|resolution|density|vrr|ltpo|adfr|cutout|rounded|corner|radius|hetero|1440|3168|2376|23821|fingerprint|brand)")
+          dirs = [
+              "/mnt/s/my_product/etc/permissions",
+              "/mnt/s/my_product/etc/extension",
+              "/mnt/s/my_product/etc/com.android.systemui",
+              "/mnt/s/my_product/etc/com.android.launcher",
+              "/mnt/s/my_product/etc/launcher",
+              "/mnt/s/my_product/etc/settings",
+              "/mnt/s/my_stock/etc/permissions",
+              "/mnt/s/my_stock/etc/extension",
+          ]
+          for d in dirs:
+              if not os.path.isdir(d):
+                  continue
+              for dp, dns, fns in os.walk(d):
+                  for fn in sorted(fns):
+                      if not fn.endswith(".xml"):
+                          continue
+                      fp = os.path.join(dp, fn)
+                      try:
+                          txt = open(fp, encoding="utf-8", errors="ignore").read()
+                      except Exception:
+                          continue
+                      hits = [l.strip() for l in txt.splitlines() if pat.search(l)]
+                      if hits:
+                          print(f"XML {fp} ({len(hits)} hits):")
+                          for h in hits[:30]:
+                              print(" ", h[:180])
+          PY
+          } > /tmp/audit2/02_display_cutout_corners_deep.txt
+
+      - name: Audit 03 - 'not support' aapt2 + baksmali trace, SME/MOPS CPU scan, malformed XMLs
+        run: |
+          {
+            echo "=== 3A. AAPT2 DUMP RESOURCES 'not support' / '不支持' SCAN ==="
+            sudo python3 - <<'PY'
+          import os, re, subprocess
+
+          wanted_names = {
+              "framework-res.apk", "OplusLauncher.apk", "SystemUI.apk", "Settings.apk",
+              "Browser.apk", "OppoGallery2.apk", "Contacts.apk", "Mms.apk",
+              "PhoneManager.apk", "Calendar.apk", "Clock.apk", "Calculator2.apk",
+              "FileManager.apk", "Music.apk", "OppoNote2.apk", "OppoWeather2.apk",
+              "KeKeThemeSpace.apk", "KeKeOplusThemeStore-CN.apk", "VideoGallery.apk",
+              "OplusScreenRecorder.apk", "Screenshot.apk", "NewSoundRecorder.apk",
+              "OppoCompass2.apk", "OplusGames.apk", "InCallUI.apk", "AudioEffectCenter.apk",
+          }
+          targets = []
+          for r in ["/mnt/s", "/mnt/se", "/mnt/p"]:
+              for dp, dns, fns in os.walk(r):
+                  for fn in fns:
+                      fl = fn.lower()
+                      if fn in wanted_names or ("packageinstaller" in fl and fl.endswith(".apk")) or ("oplus" in fl and "framework" in fl and "res" in fl and fl.endswith(".apk")):
+                          targets.append(os.path.join(dp, fn))
+          targets = sorted(set(targets))
+          print(f"Scanning {len(targets)} APKs with aapt2 dump resources...")
+          val_re = re.compile(r"(?i)(not support|unsupported|doesn't support|does not support|暂不支持|暫不支援|不支持|不支援|无法打开|無法開啟|未安装|未安裝)")
+          noise_re = re.compile(r"(?i)(codec|mime|ssl|tls|bluetooth|wifi|hdr|dolby|video format|audio format|file format|image format|nfc|esim|satellite|stylus|fingerprint|face unlock|uwb|cast|miracast|carlink|qr code|wechat|sim card|5g|esim|print|pdf|word|excel|ppt|zip|rar|7z|flac|aac|opus|webp|heic|raw|dng|drc|ble|a2dp|le audio)")
+          res_hdr = re.compile(r"^\s*resource\s+(0x[0-9a-fA-F]+)\s+(\S+)")
+
+          for apk in targets:
+              r = subprocess.run(["/opt/otatools/bin/aapt2", "dump", "resources", apk], capture_output=True, text=True, errors="replace")
+              if r.returncode != 0:
+                  print(f"ERR {apk}: rc={r.returncode}")
+                  continue
+              hits = []
+              cur_id = ""; cur_name = ""
+              for line in r.stdout.splitlines():
+                  m = res_hdr.match(line)
+                  if m:
+                      cur_id, cur_name = m.group(1), m.group(2)
+                      if not cur_name.startswith("string/"):
+                          cur_id = ""
+                      continue
+                  if cur_id and val_re.search(line):
+                      s = line.strip()
+                      if any(k in s for k in ["() \"", "(zh-rCN)", "(zh-rTW)", "(zh-rHK)", "(en)", "(en-rUS)"]):
+                          if not noise_re.search(s):
+                              hits.append((cur_id, cur_name, s[:160]))
+              if hits:
+                  uniq = []
+                  seen = set()
+                  for h in hits:
+                      if (h[0], h[2]) not in seen:
+                          seen.add((h[0], h[2]))
+                          uniq.append(h)
+                  print(f"\nAPK: {apk} (matches={len(uniq)})")
+                  for rid, rn, val in uniq[:30]:
+                      print(f"  {rid} {rn}: {val}")
+          PY
+
+            echo ""
+            echo "=== 3B. BAKSMALI ROOT-CAUSE TRACE OF 'not support' CALLERS ==="
+            sudo python3 - <<'PY'
+          import os, re, shutil, subprocess, zipfile
+
+          def trace_apk(tag, path, needles_bytes, smali_regexes, max_methods=8):
+              print(f"\n--- TRACE [{tag}]: {path} ---")
+              if not os.path.isfile(path):
+                  print("  MISSING")
+                  return
+              out_dir = f"/tmp/bs_{tag}"
+              shutil.rmtree(out_dir, ignore_errors=True)
+              os.makedirs(out_dir, exist_ok=True)
+              matched_dex = []
+              with zipfile.ZipFile(path, "r") as zf:
+                  for nm in sorted(zf.namelist()):
+                      if not nm.endswith(".dex"):
+                          continue
+                      data = zf.read(nm)
+                      if any(nb in data for nb in needles_bytes):
+                          matched_dex.append(nm)
+                          dex_p = os.path.join(out_dir, nm)
+                          open(dex_p, "wb").write(data)
+              print(f"  matched dex: {matched_dex}")
+              printed = 0
+              for nm in matched_dex:
+                  dex_p = os.path.join(out_dir, nm)
+                  sd = os.path.join(out_dir, "s_" + nm.replace(".", "_"))
+                  p = subprocess.run(["java", "-Xmx2g", "-jar", "/opt/otatools/baksmali.jar", "d", dex_p, "-o", sd], capture_output=True, text=True)
+                  if p.returncode != 0:
+                      print(f"  baksmali failed on {nm}: {p.stderr[:300]}")
+                      continue
+                  rx = re.compile("|".join(smali_regexes))
+                  for dp, dns, fns in os.walk(sd):
+                      for fn in sorted(fns):
+                          if not fn.endswith(".smali"):
+                              continue
+                          fp = os.path.join(dp, fn)
+                          txt = open(fp, encoding="utf-8", errors="ignore").read()
+                          if not rx.search(txt):
+                              continue
+                          rel = os.path.relpath(fp, sd)
+                          # Extract matching methods
+                          methods = re.split(r"(?=^\.method )", txt, flags=re.M)
+                          for m in methods:
+                              if m.startswith(".method ") and rx.search(m):
+                                  printed += 1
+                                  if printed > max_methods:
+                                      break
+                                  print(f"  >> {nm} :: {rel} <<")
+                                  mlines = m.splitlines()
+                                  for ml in mlines[:120]:
+                                      print("    " + ml)
+                                  if len(mlines) > 120:
+                                      print(f"    ... ({len(mlines)-120} more lines)")
+                          if printed >= max_methods:
+                              break
+                      if printed >= max_methods:
+                          break
+                  if printed >= max_methods:
+                      break
+              shutil.rmtree(out_dir, ignore_errors=True)
+
+          # Look up Browser.apk resource id for "Your device is not supported by this app"
+          browser_apk = "/mnt/s/my_stock/app/Browser/Browser.apk"
+          b_rids = []
+          if os.path.isfile(browser_apk):
+              r = subprocess.run(["/opt/otatools/bin/aapt2", "dump", "resources", browser_apk], capture_output=True, text=True, errors="replace")
+              cur_id = ""
+              for line in r.stdout.splitlines():
+                  m = re.match(r"^\s*resource\s+(0x[0-9a-fA-F]+)\s+string/", line)
+                  if m:
+                      cur_id = m.group(1)
+                  elif cur_id and "Your device is not supported by this app" in line:
+                      b_rids.append(cur_id.lower())
+                      cur_id = ""
+          print(f"Browser target string resource IDs: {b_rids}")
+          import struct
+          b_needles = [b"Your device is not supported by this app"]
+          b_sre = [r"Your device is not supported by this app"]
+          for rid in b_rids:
+              val = int(rid, 16)
+              b_needles.append(struct.pack("<I", val))
+              b_sre.append(re.escape(rid))
+          trace_apk("browser", browser_apk, b_needles, b_sre, max_methods=6)
+
+          trace_apk(
+              "calendar",
+              "/mnt/s/my_stock/del-app/Calendar/Calendar.apk",
+              [b"is not support app."],
+              [r"is not support app\."],
+              max_methods=6,
+          )
+          trace_apk(
+              "launcher",
+              "/mnt/se/priv-app/OplusLauncher/OplusLauncher.apk",
+              [b"Invalid or new install app for not support", b"Not support for current state"],
+              [r"Invalid or new install app for not support", r"Not support for current state"],
+              max_methods=6,
+          )
+          trace_apk(
+              "oplus_svc",
+              "/mnt/s/system/framework/oplus-services.jar",
+              [b"isSupportDevice", b"isSupportUpgradeUIDevice", b"isSupportMultiModeBrand"],
+              [r"\.method .* (?:isSupportDevice|isSupportUpgradeUIDevice|isSupportMultiModeBrand)\("],
+              max_methods=8,
+          )
+          trace_apk(
+              "oplus_fwk_brand",
+              "/mnt/s/system/framework/oplus-framework.jar",
+              [b"ro.product.brand"],
+              [r"ro\.product\.brand"],
+              max_methods=8,
+          )
+          PY
+
+            echo ""
+            echo "=== 3C. ARMv9.2 SME / MOPS CPU INSTRUCTION SCAN ==="
+            sudo mkdir -p /tmp/cpuscan_work /tmp/cpuscan_so
+            sudo python3 - <<'PY'
+          import os, zipfile
+          out_so = "/tmp/cpuscan_so"
+          skip_re = ("libmonochrome", "libwebviewchromium")
+          idx = 0
+          for base in [
+              "/mnt/s/my_stock/app", "/mnt/s/my_stock/priv-app", "/mnt/s/my_stock/del-app",
+              "/mnt/s/my_product/app", "/mnt/s/my_product/priv-app",
+          ]:
+              if not os.path.isdir(base):
+                  continue
+              for dp, dns, fns in os.walk(base):
+                  for fn in fns:
+                      if not fn.endswith(".apk"):
+                          continue
+                      ap = os.path.join(dp, fn)
+                      try:
+                          with zipfile.ZipFile(ap, "r") as zf:
+                              for zi in zf.infolist():
+                                  if not zi.filename.startswith("lib/arm64-v8a/") or not zi.filename.endswith(".so"):
+                                      continue
+                                  bn = os.path.basename(zi.filename)
+                                  if any(k in bn.lower() for k in skip_re) and zi.file_size > 40*1024*1024:
+                                      continue
+                                  if zi.file_size > 40*1024*1024:
+                                      continue
+                                  idx += 1
+                                  dst = os.path.join(out_so, f"{idx}_{fn}__{bn}")
+                                  with open(dst, "wb") as out:
+                                      out.write(zf.read(zi.filename))
+                      except Exception:
+                          pass
+          print(f"Extracted {idx} arm64 .so files from my_stock/my_product APKs")
+          PY
+            scan_elf() {
+              f="$1"
+              head -c4 "$f" 2>/dev/null | grep -q $'\x7fELF' || exit 0
+              llvm-objdump -d --mattr=+all "$f" 2>/dev/null | awk -v F="$f" '
+                /^[0-9a-f]+ <.*>:$/ {fn=$2}
+                {line[NR]=$0}
+                /\t(smstart|smstop|cpyf[a-z]*|cpyp[a-z]*|cpym[a-z]*|cpye[a-z]*|setp[a-z]*|setm[a-z]*|sete[a-z]*)[ \t]/ {hit[NR]=fn}
+                END { for (n in hit) { u=0; for (k=n-3;k<=n+3;k++) if (line[k] ~ /<unknown>/) u++;
+                        split(line[n],p,"\t"); print F "\t" hit[n] "\t" p[3] "\t" u } }'
+            }
+            export -f scan_elf
+            find /mnt/s/system/lib64 /mnt/s/system/bin /mnt/se/lib64 /mnt/p/lib64 /mnt/s/my_product/lib64 /tmp/cpuscan_so \
+              -maxdepth 2 -type f -size -40M 2>/dev/null \
+              | xargs -P4 -I{} bash -c 'scan_elf "$@"' _ {} | sort > /tmp/cpuscan_work/hits.txt || true
+            OK='<(__dl_)?(__mem[a-z]*_aarch64_mops|__arm_sme_[a-z_]*|__arm_za_disable|__arm_tpidr2_[a-z_]*|do_abort)>:'
+            awk -F'\t' -v ok="$OK" '{
+              if ($2 ~ ok) k="dispatch-helper";
+              else if ($4>=2) k="data-like(<unknown> around)";
+              else k="REAL?";
+              c[k]++;
+              if (k=="REAL?") print > "/tmp/cpuscan_work/real.txt"
+            } END { for (k in c) print c[k], k }' /tmp/cpuscan_work/hits.txt || true
+            echo "Files with REAL? hits:"
+            if [ -f /tmp/cpuscan_work/real.txt ]; then
+              cut -f1 /tmp/cpuscan_work/real.txt | sort | uniq -c | sort -rn | head -n 60
+              echo "--- Sample REAL? lines ---"
+              head -n 40 /tmp/cpuscan_work/real.txt
+            else
+              echo "(none)"
+            fi
+            sudo rm -rf /tmp/cpuscan_work /tmp/cpuscan_so
+
+            echo ""
+            echo "=== 3D. INSPECT THE 6 MALFORMED XMLs ==="
+            for pair in \
+              "/mnt/se/etc/permissions/vendor-oplus-hardware-cryptoeng.xml:8" \
+              "/mnt/se/etc/oappnetcontrol_config.xml:27" \
+              "/mnt/se/etc/osysnetcontrol_config.xml:17" \
+              "/mnt/s/my_product/etc/oplus_channel_map.xml:489" \
+              "/mnt/s/my_product/etc/oplus_channel_ready_stat_map.xml:527" \
+              "/mnt/s/my_product/etc/sys_bench_control_list.xml:1"; do
+              f="${pair%%:*}"; ln="${pair#*:}"
+              echo "--- $f (around line $ln) ---"
+              s=$((ln > 10 ? ln - 10 : 1))
+              e=$((ln + 15))
+              nl -ba "$f" 2>/dev/null | sed -n "${s},${e}p" || true
+            done
+          } > /tmp/audit2/03_not_support_and_cpuscan_deep.txt
+
+      - name: Audit 04 - Settings.apk About Device deep trace & removed-APK references
+        run: |
+          {
+            echo "=== 4A. ALL Lcom/oplus/settings/... ABOUT/DEVICEINFO CLASSES ==="
+            sudo python3 - <<'PY'
+          import zipfile, re
+          s_apk = "/mnt/se/priv-app/Settings/Settings.apk"
+          pat = re.compile(rb"Lcom/oplus/settings/[^\x00;]*(?:About|DeviceInfo|Hardware|Processor|Version|Ota|Model|Battery|Ram|Storage|Legal|Status|BuildNumber|Baseband|Kernel|DeviceName|Software)[^\x00;]*;")
+          found = set()
+          with zipfile.ZipFile(s_apk, "r") as zf:
+              for nm in sorted(zf.namelist()):
+                  if nm.endswith(".dex"):
+                      for m in pat.finditer(zf.read(nm)):
+                          found.add(m.group(0).decode("utf-8", "ignore"))
+          print(f"Total unique matching classes: {len(found)}")
+          for c in sorted(found)[:300]:
+              print(" ", c)
+          PY
+
+            echo ""
+            echo "=== 4B. Settings.apk res/xml/* (about/device_info/my_device/version_info/hardware_info) ==="
+            sudo python3 - <<'PY'
+          import zipfile, re, subprocess
+          s_apk = "/mnt/se/priv-app/Settings/Settings.apk"
+          xml_re = re.compile(r"(?i)^res/xml/.*(about|device_info|my_device|version_info|hardware_info).*\.xml$")
+          with zipfile.ZipFile(s_apk, "r") as zf:
+              entries = [nm for nm in sorted(zf.namelist()) if xml_re.match(nm)]
+          print(f"Found {len(entries)} matching xml files: {entries}")
+          for en in entries[:25]:
+              print(f"\n>>> {en} <<<")
+              r = subprocess.run(["/opt/otatools/bin/aapt2", "dump", "xmltree", s_apk, "--file", en], capture_output=True, text=True, errors="replace")
+              for l in r.stdout.splitlines()[:120]:
+                  print(" ", l)
+          PY
+
+            echo ""
+            echo "=== 4C. BAKSMALI Settings.apk TARGETED DEXES FOR ABOUT DEVICE BLOCKING CALLS ==="
+            sudo python3 - <<'PY'
+          import os, re, shutil, subprocess, zipfile
+          s_apk = "/mnt/se/priv-app/Settings/Settings.apk"
+          needles = [
+              b"OplusMyDeviceInfoFragment",
+              b"AboutDevice",
+              b"OplusDeviceInfo",
+              b"vendor.oplus.hardware.charger.ICharger",
+              b"IOplusEngineerManager",
+              b"IOplusExFunction",
+              b"com.oplus.ota",
+              b"com.oplus.romupdate",
+          ]
+          out_dir = "/tmp/bs_settings"
+          shutil.rmtree(out_dir, ignore_errors=True)
+          os.makedirs(out_dir, exist_ok=True)
+          dex_hits = {}
+          with zipfile.ZipFile(s_apk, "r") as zf:
+              for nm in sorted(zf.namelist()):
+                  if not nm.endswith(".dex"):
+                      continue
+                  data = zf.read(nm)
+                  matched = [n.decode() for n in needles if n in data]
+                  if matched:
+                      dex_hits[nm] = matched
+                      open(os.path.join(out_dir, nm), "wb").write(data)
+          print("DEX hit map:")
+          for k, v in dex_hits.items():
+              print(f"  {k}: {v}")
+
+          # Disassemble only up to 4 most relevant dex files to keep RAM/time tight
+          priority = sorted(dex_hits.keys(), key=lambda k: (-len(dex_hits[k]), k))[:4]
+          print(f"Disassembling priority dex files: {priority}")
+          call_re = re.compile(r"(waitForService|getService|checkService|ContentResolver;->query|bindService|getSystemService|ICharger|IOplusEngineerManager|IOplusExFunction|com\.oplus\.ota|com\.oplus\.romupdate)")
+          for nm in priority:
+              dex_p = os.path.join(out_dir, nm)
+              sd = os.path.join(out_dir, "s_" + nm.replace(".", "_"))
+              p = subprocess.run(["java", "-Xmx3g", "-jar", "/opt/otatools/baksmali.jar", "d", dex_p, "-o", sd], capture_output=True, text=True)
+              if p.returncode != 0:
+                  print(f"baksmali failed on {nm}: {p.stderr[:300]}")
+                  continue
+              dev_dir = os.path.join(sd, "com/oplus/settings/feature/deviceinfo")
+              if os.path.isdir(dev_dir):
+                  print(f"\n--- [{nm}] com/oplus/settings/feature/deviceinfo/ files ---")
+                  dev_files = []
+                  for dp, dns, fns in os.walk(dev_dir):
+                      for fn in sorted(fns):
+                          if fn.endswith(".smali"):
+                              dev_files.append(os.path.join(dp, fn))
+                  print(f"  count={len(dev_files)}")
+                  for fp in dev_files[:120]:
+                      print("   ", os.path.relpath(fp, sd))
+                  # Print methods calling blocking APIs in deviceinfo/
+                  print(f"\n--- [{nm}] Blocking calls inside deviceinfo/ ---")
+                  shown = 0
+                  for fp in dev_files:
+                      txt = open(fp, encoding="utf-8", errors="ignore").read()
+                      if not call_re.search(txt):
+                          continue
+                      rel = os.path.relpath(fp, sd)
+                      for m in re.split(r"(?=^\.method )", txt, flags=re.M):
+                          if m.startswith(".method ") and call_re.search(m):
+                              shown += 1
+                              if shown <= 60:
+                                  hdr = m.splitlines()[0]
+                                  hits = sorted(set(call_re.findall(m)))
+                                  print(f"  {rel} | {hdr} | hits={hits}")
+                  print(f"  total matching methods in deviceinfo/: {shown}")
+
+              # Also scan all smali in this dex for direct ICharger / IOplusEngineerManager / IOplusExFunction callers
+              print(f"\n--- [{nm}] Direct callers of ICharger / IOplusEngineerManager / IOplusExFunction / waitForService ---")
+              direct_re = re.compile(r"(vendor\.oplus\.hardware\.charger\.ICharger|IOplusEngineerManager|IOplusExFunction|waitForService)")
+              dshown = 0
+              for dp, dns, fns in os.walk(sd):
+                  for fn in sorted(fns):
+                      if not fn.endswith(".smali"):
+                          continue
+                      fp = os.path.join(dp, fn)
+                      txt = open(fp, encoding="utf-8", errors="ignore").read()
+                      if not direct_re.search(txt):
+                          continue
+                      rel = os.path.relpath(fp, sd)
+                      for m in re.split(r"(?=^\.method )", txt, flags=re.M):
+                          if m.startswith(".method ") and direct_re.search(m):
+                              dshown += 1
+                              if dshown <= 50:
+                                  hdr = m.splitlines()[0]
+                                  hits = sorted(set(direct_re.findall(m)))
+                                  print(f"  {rel} | {hdr} | hits={hits}")
+              print(f"  total direct callers: {dshown}")
+          shutil.rmtree(out_dir, ignore_errors=True)
+          PY
+
+            echo ""
+            echo "=== 4D. REFERENCES TO REMOVED APKs IN Settings.apk & my_stock APKs ==="
+            sudo python3 - <<'PY'
+          import os, zipfile, re
+          removed = [
+              ("Cota", re.compile(rb"com\.(?:oplus|coloros|heytap)\.cota")),
+              ("RomUpdate", re.compile(rb"com\.(?:oplus|coloros|heytap)\.romupdate")),
+              ("DCS", re.compile(rb"com\.oplus\.statistics|com\.nearme\.statistics|com\.oplus\.dcs")),
+              ("CardService", re.compile(rb"com\.oplus\.cardservice|com\.coloros\.cardservice")),
+              ("KeKeUserCenter", re.compile(rb"com\.oplus\.vip|com\.heytap\.usercenter")),
+              ("KeKeMarket", re.compile(rb"com\.heytap\.market|com\.oppo\.market")),
+              ("KeKePay", re.compile(rb"com\.finshell\.wallet|com\.heytap\.pay|com\.nearme\.atlas")),
+              ("BeaconLink", re.compile(rb"com\.oplus\.beaconlink")),
+              ("Shelper", re.compile(rb"com\.coloros\.shelper|com\.oplus\.shelper")),
+              ("OplusPhoneActivation", re.compile(rb"phoneactivation|com\.oplus\.regservice")),
+              ("Instant", re.compile(rb"com\.nearme\.instant")),
+              ("OTA", re.compile(rb"com\.oplus\.ota|com\.coloros\.ota")),
+          ]
+          scan = ["/mnt/se/priv-app/Settings/Settings.apk"]
+          for sub in ["/mnt/s/my_stock/app", "/mnt/s/my_stock/priv-app", "/mnt/s/my_stock/del-app"]:
+              if os.path.isdir(sub):
+                  for dp, dns, fns in os.walk(sub):
+                      for fn in sorted(fns):
+                          if fn.endswith(".apk"):
+                              scan.append(os.path.join(dp, fn))
+          summary = {name: [] for name, _ in removed}
+          for ap in scan:
+              try:
+                  with zipfile.ZipFile(ap, "r") as zf:
+                      dexes = [zf.read(nm) for nm in zf.namelist() if nm.endswith(".dex")]
+                  blob = b"\x00".join(dexes)
+                  for name, rx in removed:
+                      if rx.search(blob):
+                          summary[name].append(os.path.basename(ap))
+              except Exception:
+                  pass
+          for name, _ in removed:
+              apps = summary[name]
+              print(f"  {name:22s}: {len(apps):2d} APKs -> {apps[:15]}")
+          PY
+          } > /tmp/audit2/04_about_device_deep.txt
 
       - name: Cleanup mounts and show report sizes
+        if: always()
         run: |
           for m in /mnt/s /mnt/se /mnt/p /mnt/v /mnt/o /mnt/bp; do
             mountpoint -q "$m" && sudo umount "$m" || true
           done
-          ls -lh /tmp/audit/
+          ls -lh /tmp/audit2/ || true
 
-      - name: Upload audit reports
+      - name: Upload audit v2 reports
         uses: actions/upload-artifact@v4
         with:
-          name: vili-audit
-          path: /tmp/audit/
+          name: vili-audit-v2
+          path: /tmp/audit2/
           retention-days: 3
