@@ -270,6 +270,28 @@ with open(p, "r+", encoding="utf-8") as f:
     f.write(s); f.truncate()
 PY
     fi
+
+    SYS_INIT_RC="$TREE/system/system/etc/init/hw/init.rc"
+    if [ -f "$SYS_INIT_RC" ]; then
+        python3 - "$SYS_INIT_RC" <<'PY'
+import sys, pathlib, re
+p = pathlib.Path(sys.argv[1])
+s = p.read_text(encoding="utf-8", errors="ignore")
+pat = re.compile(r'([ \t]*class_start hal\r?\n)([ \t]*\r?\n)*([ \t]*class_start core\r?\n)')
+s2, n = pat.subn(r'\3\2\1', s, count=1)
+if n == 1:
+    with open(p, "r+", encoding="utf-8") as f:
+        f.write(s2); f.truncate()
+    print("  ~ swapped class_start core before class_start hal in system/etc/init/hw/init.rc")
+elif s.find("class_start core") != -1 and s.find("class_start hal") != -1 and s.find("class_start core") < s.find("class_start hal"):
+    print("  ~ system/etc/init/hw/init.rc already starts core before hal")
+else:
+    raise SystemExit("ERROR: Could not locate class_start hal / class_start core block in system/etc/init/hw/init.rc!")
+PY
+    else
+        echo "ERROR: Missing $SYS_INIT_RC!"
+        exit 1
+    fi
 fi
 
 if want_part "system_ext"; then
@@ -285,13 +307,49 @@ for l in lines:
     out.append(l)
     if l.startswith("service readdump "):
         out.append("    disabled\n")
-p.write_text("".join(out), encoding="utf-8")
+with open(p, "r+", encoding="utf-8") as f:
+    f.write("".join(out)); f.truncate()
 PY
         echo "  ~ disabled service readdump in init.oplus.debug.rc"
     fi
+
+    LOC_RC="$TREE/system_ext/etc/init/loc_sys_service.rc"
+    if [ -f "$LOC_RC" ]; then
+        python3 - "$LOC_RC" <<'PY'
+import sys, pathlib, re
+p = pathlib.Path(sys.argv[1])
+lines = p.read_text(encoding="utf-8", errors="ignore").splitlines(keepends=True)
+out = []
+in_svc = False
+has_disabled = False
+for l in lines:
+    stripped = l.strip()
+    if stripped.startswith("start loc_sys_service"):
+        out.append(re.sub(r'^([ \t]*)start loc_sys_service', r'\1# vili-port off: start loc_sys_service', l))
+        continue
+    if l.startswith("service loc_sys_service "):
+        in_svc = True
+        has_disabled = False
+        out.append(l)
+        continue
+    if in_svc:
+        if stripped == "disabled":
+            has_disabled = True
+        elif l and not l[0].isspace() and not stripped.startswith("#"):
+            if not has_disabled:
+                out.append("    disabled\n")
+            in_svc = False
+    out.append(l)
+if in_svc and not has_disabled:
+    out.append("    disabled\n")
+with open(p, "r+", encoding="utf-8") as f:
+    f.write("".join(out)); f.truncate()
+print("  ~ disabled loc_sys_service in system_ext/etc/init/loc_sys_service.rc")
+PY
+    fi
 fi
 
-echo "=== [4/10] Patch vendor HALs, framework jars, SurfaceFlinger, and QSPM libs ==="
+echo "=== [4/10] Patch vendor HALs, framework jars, SurfaceFlinger, OplusPerf, and QSPM libs ==="
 if want_part "vendor"; then
     python3 "$REPO/tools/patch_vili_vendor_hals.py" "$TREE/vendor"
 fi
@@ -306,6 +364,8 @@ if want_part "system"; then
     python3 -I "$REPO/tools/patch_sf_waits.py" "$SF" /tmp/sf.new
     cat /tmp/sf.new > "$SF"
     rm -f /tmp/sf.new "${SF}.fsv_meta"
+
+    python3 "$REPO/tools/patch_oplus_perf_waits.py" --min-patched 4 "$TREE/system/system"
 fi
 if want_part "system_ext"; then
     for qlib in libupdateprof.qti.so libtrigger-handler.so; do
@@ -315,6 +375,11 @@ if want_part "system_ext"; then
             rm -f "${F}.fsv_meta"
         fi
     done
+
+    python3 "$REPO/tools/patch_oplus_perf_waits.py" --min-patched 0 "$TREE/system_ext"
+
+    python3 "$REPO/tools/patch_oplus_telephony.py" "$TREE/system_ext/framework/oplus-telephony-common.jar"
+    rm -f "$TREE/system_ext/framework/oat/"*/oplus-telephony-common.* "$TREE/system_ext/framework/oplus-telephony-common.jar.fsv_meta"
 fi
 
 echo "=== [5/10] Build & install ViliFrameworkOverlay.apk + zz_vili_port.rc ==="
@@ -401,8 +466,9 @@ p = pathlib.Path(sys.argv[1])
 lines = p.read_text(encoding="utf-8", errors="ignore").splitlines()
 set_kv = {
     "ro.sf.lcd_density": "440",
-    "ro.oplus.display.screenhole.positon": "513,0:567,84",
-    "ro.oplus.display.screen.heteromorphism": "513,0:567,84",
+    "ro.oplus.display.screenhole.positon": "513,24:567,78",
+    "ro.oplus.display.screen.heteromorphism": "513,24:567,78",
+    "ro.oplus.fusionlight": "false",
     "persist.sys.block.fingerprint": "false",
     "ro.oplus.display.vrr": "0",
     "ro.oplus.display.ltpo": "0",
@@ -423,6 +489,7 @@ drop_prefixes = (
     "ro.oplus.lcd.display.screen.underlightsensor.",
     "ro.lcd.display.screen.underlightsensor.",
     "ro.display.underscreen.lightsensor.",
+    "ro.vendor.display.sensortype",
     "persist.oplus.display.vrr",
     "persist.oplus.display.pixelworks",
 )
@@ -444,6 +511,8 @@ root = sys.argv[1]
 disable_sub = (
     "fingerprint.optical",
     "fingerprint.udfps",
+    "fingerprint.ultrasonic",
+    "back.touch.fingerprint",
     "audio.voice_wakeup_",
     "speechassist.oneshot.support",
     "oplus.software.display.origin_roundcorner_support",
@@ -453,6 +522,9 @@ disable_sub = (
     "oplus.software.app_resolution_auto",
     "oplus.software.display.adfr",
     "oplus.software.display.screen_select",
+    "oplus.software.display.dual_lightsensor_support",
+    "oplus.software.display.dual_sensor_support",
+    "oplus.software.radio.nsa_signal_optim",
 )
 for fpath in glob.glob(root + "/my_*/etc/**/*.xml", recursive=True):
     try:
@@ -472,18 +544,33 @@ for fpath in glob.glob(root + "/my_*/etc/**/*.xml", recursive=True):
     if t != s:
         with open(fpath, "r+", encoding="utf-8") as h:
             h.write(t); h.truncate()
-feat_xml = root + "/my_product/etc/permissions/oplus.feature.android.xml"
-try:
-    s = open(feat_xml, encoding="utf-8").read()
-    add_feats = ["oplus.software.side_fingerprint", "oplus.software.radio.jp_signal_strength", "oplus.software.radio.signal_smooth_disabled"]
-    ins = "".join(f'    <oplus-feature name="{fn}" /> <!-- vili-port -->\n' for fn in add_feats if fn not in s)
+add_feats = [
+    "oplus.software.side_fingerprint",
+    "oplus.software.radio.jp_signal_strength",
+    "oplus.software.radio.signal_smooth_disabled",
+]
+for feat_xml in (
+    root + "/my_product/etc/permissions/oplus.feature.android.xml",
+    root + "/my_product/etc/extension/com.oplus.oplus-feature.xml",
+):
+    try:
+        s = open(feat_xml, encoding="utf-8").read()
+    except FileNotFoundError:
+        continue
+    s_nc = re.sub(r"<!--.*?-->", "", s, flags=re.S)
+    ins = "".join(
+        f'    <oplus-feature name="{fn}" /> <!-- vili-port -->\n'
+        for fn in add_feats
+        if f'name="{fn}"' not in s_nc
+    )
     if ins:
         idx = s.rstrip().rfind("</")
+        if idx == -1:
+            raise SystemExit(f"ERROR: Missing closing XML tag in {feat_xml}")
         s = s[:idx] + ins + s[idx:]
         with open(feat_xml, "r+", encoding="utf-8") as h:
             h.write(s); h.truncate()
-except FileNotFoundError:
-    pass
+        print(f"  + appended vili oplus-features to {feat_xml[len(root)+1:]}")
 PY
 fi
 

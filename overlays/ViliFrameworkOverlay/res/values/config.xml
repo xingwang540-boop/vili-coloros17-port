@@ -9,6 +9,7 @@
          when adapting to brighter or darker environments.  This parameter controls how quickly
          brightness changes occur in response to an observed change in light level that exceeds the
          hysteresis threshold. -->
+    <bool name="config_automatic_brightness_available">true</bool>
     <integer name="config_autoBrightnessBrighteningLightDebounce">1000</integer>
     <integer name="config_autoBrightnessDarkeningLightDebounce">1000</integer>
 
@@ -314,8 +315,8 @@
 
          @see https://www.w3.org/TR/SVG/paths.html#PathData
          -->
-    <string name="config_mainBuiltInDisplayCutout" translatable="false">M 0,0 H -27 V 84 H 27 V 0 H 0 Z</string>
-    <string name="config_mainBuiltInDisplayCutoutRectApproximation" translatable="false">M 0,0 H -27 V 84 H 27 V 0 H 0 Z</string>
+    <string name="config_mainBuiltInDisplayCutout" translatable="false">M 0,0 H -27 V 102 H 27 V 0 H 0 Z</string>
+    <string name="config_mainBuiltInDisplayCutoutRectApproximation" translatable="false">M 0,0 H -27 V 102 H 27 V 0 H 0 Z</string>
     <string name="config_mainDisplayShape" translatable="false"></string>
 
     <!-- The default refresh rate for a given device. Change this value to set a higher default

@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
-"""Patch ColorOS services.jar so SoundTriggerModule.attachToHal() does not retry forever.
+"""Patch ColorOS services.jar in-place:
 
-Tries xhf0713's exact byte-pattern patch first (NOPs isQcomPlatform/isMtkPlatform retry loop),
-with fallback to AwHsR15's catch-block rethrow patch ("Failed to init SoundTriggerHal.").
+1. SoundTriggerModule.attachToHal() does not retry forever when QCOM/MTK ST HAL is absent.
+   Tries xhf0713's exact byte-pattern patch first, with fallback to AwHsR15's catch-block rethrow.
+2. HidlToAidlSessionAdapter.sendFingerprintCmd(ILjava/util/ArrayList;)I returns 0 instead of -1
+   when Xiaomi's AOSP HIDL@2.1 mfp-daemon lacks vendor.oplus.hardware.biometrics.fingerprint@2.1.
+
 Rewrites in-place preserving inode/owner/mode/SELinux xattrs and 4-byte aligns stored dex entries.
 """
 import hashlib
@@ -13,6 +16,9 @@ import sys
 import zipfile
 import zlib
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import dexmethod as dm  # noqa: E402
 
 PAT = re.compile(
     rb"\x71\x00..\x00\x00\x0a\x00(\x39\x00\x1c\x00)\x71\x00..\x00\x00\x0a\x00\x38\x00\x03\x00(\x28\x14)"
@@ -141,7 +147,39 @@ def main() -> None:
             dst_f.truncate(0)
             shutil.copyfileobj(src_f, dst_f)
         tmp.unlink(missing_ok=True)
+
+    if not patch_hidl_fpcmd_in_jar(jar, check_only):
+        raise SystemExit(1)
+
     print("patch_services_soundtrigger: PASS")
+
+
+def patch_hidl_fpcmd_in_jar(jar: Path, check_only: bool) -> bool:
+    cls = "Lcom/android/server/biometrics/sensors/fingerprint/hidl/HidlToAidlSessionAdapter;"
+    name, proto = "sendFingerprintCmd", "(ILjava/util/ArrayList;)I"
+    old_prefix = bytes.fromhex("12f0")  # const/4 v0, -1
+    new_prefix = bytes.fromhex("1200")  # const/4 v0, 0
+    found = list(dm.hits(str(jar), cls, name, proto))
+    if len(found) != 1:
+        raise ValueError(f"{cls}.{name}: expected 1 match, found {len(found)}")
+    dex_name, d, off, size, _ = found[0]
+    code = d[off : off + size]
+    if size < 4 or code[2] != 0x54:
+        raise ValueError(f"HidlToAidlSessionAdapter.sendFingerprintCmd: unexpected prologue {code[:8].hex()}")
+    if code[:2] == new_prefix:
+        print(f"  HidlToAidlSessionAdapter.sendFingerprintCmd: already patched ({dex_name})")
+        return True
+    if code[:2] != old_prefix:
+        raise ValueError(f"HidlToAidlSessionAdapter.sendFingerprintCmd: unexpected prefix {code[:4].hex()}")
+    if check_only:
+        print(f"  HidlToAidlSessionAdapter.sendFingerprintCmd: NOT patched ({dex_name})")
+        return False
+    b = bytearray(d)
+    b[off : off + 2] = new_prefix
+    dm.fix_header(b)
+    dm.rewrite(str(jar), {dex_name: bytes(b)})
+    print(f"  HidlToAidlSessionAdapter.sendFingerprintCmd: patched -1 -> 0 ({dex_name})")
+    return True
 
 
 if __name__ == "__main__":

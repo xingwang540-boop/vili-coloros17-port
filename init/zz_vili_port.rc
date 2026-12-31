@@ -2,8 +2,11 @@
 
 on post-fs
     # Break ColorOS 17 + Xiaomi SM8350 late-fs deadlock:
-    # Start early_hal (boot-qti, keymaster-4-1, gatekeeper, sensors, nfc) before late-fs mount_all!
-    class_start early_hal
+    # Start ONLY boot/crypto early HALs before late-fs mount_all.
+    # Leave vendor.sensors (sscrpcd) to start at on early-boot after boot_slpi & persist chown!
+    start vendor.boot-qti
+    start vendor.keymaster-4-1
+    start gatekeeper-1-0
     # Bind-mount Xiaomi SM8350 audio_policy_configuration.xml over OnePlus 13 my_product XML
     mount none __AUDIO_POLICY_PATH__ /my_product/etc/audio_policy_configuration.xml bind
     mkdir /mnt/vendor 0755 root root
@@ -22,10 +25,14 @@ on late-fs
 
 on post-fs-data
     write /metadata/vili_port_stage post-fs-data
-    # Force ColorOS biometric stack to use Xiaomi vili AIDL side capacitive fingerprint HAL
-    setprop vendor.fingerprint.aidl.support 1
+    # Xiaomi vili runs HIDL@2.1 side capacitive fingerprint HAL (/vendor/bin/hw/mfp-daemon)
+    setprop vendor.fingerprint.aidl.support 0
     setprop persist.vendor.fingerprint.sensor_type side
     setprop persist.sys.block.fingerprint false
+    # Required by Xiaomi vili Qualcomm SEE sensors.ssc.so for dual front/back ALS discovery
+    setprop persist.vendor.sensors.allow_non_default_discovery true
+    setprop persist.vendor.sensors.on_change_sample_period true
+    setprop persist.vendor.sensors.sync_request true
 
 on boot
     write /metadata/vili_port_stage boot

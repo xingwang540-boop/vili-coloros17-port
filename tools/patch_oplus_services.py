@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Apply all 3 cross-vendor patches to ColorOS 17 oplus-services.jar in-place:
+"""Apply all 4 cross-vendor patches to ColorOS 17 oplus-services.jar in-place:
 
 1. OplusEngineerFwService.getEngineerService():
    NOP `if-eqz isRootVersion()` so release builds never hang at boot phase 480 waiting on IEngineer.
@@ -7,6 +7,8 @@
    Return 0 instead of -1 when OPPO charger HAL is absent (prevents false "电压异常" alert on Xiaomi 120W).
 3. FingerprintServiceProviderExtImpl.getEnrollmentTotalTimes(I)I:
    Return 20 (standard Goodix/FPC side capacitive touch count) instead of calling OPPO private cmd 1010.
+4. OplusSideFingerprint.sendFingerprintCmdWithMonitor(ILjava/util/ArrayList;)I:
+   Return 0 immediately instead of calling absent OPPO vendor HIDL@2.1 extension (prevents -1 / log spam on Xiaomi mfp-daemon).
 
 Writes in-place preserving owner/mode/SELinux xattrs and 4-byte aligns uncompressed dex entries.
 """
@@ -95,6 +97,31 @@ def patch_fpenroll_in_jar(jar: Path, check_only: bool) -> bool:
     return True
 
 
+def patch_sidefp_cmd_in_jar(jar: Path, check_only: bool) -> bool:
+    cls = "Lcom/android/server/biometrics/sensors/fingerprint/wakeup/OplusSideFingerprint;"
+    name, proto = "sendFingerprintCmdWithMonitor", "(ILjava/util/ArrayList;)I"
+    new = bytes.fromhex("12000f00")  # const/4 v0, 0; return v0
+    found = list(dm.hits(str(jar), cls, name, proto))
+    if len(found) != 1:
+        raise ValueError(f"{cls}.{name}: expected 1 match, found {len(found)}")
+    n, d, off, size, _ = found[0]
+    code = d[off : off + size]
+    if code.startswith(new):
+        print(f"  sendFingerprintCmdWithMonitor: already patched ({n})")
+        return True
+    if check_only:
+        print(f"  sendFingerprintCmdWithMonitor: NOT patched ({n})")
+        return False
+    if size < len(new) or code[0] != 0x22:
+        raise ValueError(f"sendFingerprintCmdWithMonitor: unexpected prologue {code[:8].hex()}")
+    b = bytearray(d)
+    b[off : off + len(new)] = new
+    dm.fix_header(b)
+    dm.rewrite(str(jar), {n: bytes(b)})
+    print(f"  sendFingerprintCmdWithMonitor: patched -> return 0 ({n})")
+    return True
+
+
 def main() -> None:
     args = sys.argv[1:]
     check_only = False
@@ -122,6 +149,10 @@ def main() -> None:
 
     # 3. Fingerprint enroll count patch
     if not patch_fpenroll_in_jar(jar, check_only):
+        raise SystemExit(1)
+
+    # 4. Side fingerprint OPPO vendor HAL cmd stub
+    if not patch_sidefp_cmd_in_jar(jar, check_only):
         raise SystemExit(1)
 
     print("patch_oplus_services: PASS")

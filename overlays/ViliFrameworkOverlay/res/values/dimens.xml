@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <!-- Xiaomi 11T Pro (vili) status bar & rounded corners -->
-    <dimen name="status_bar_height_default">84.0px</dimen>
-    <dimen name="status_bar_height_portrait">84.0px</dimen>
+    <dimen name="status_bar_height_default">102.0px</dimen>
+    <dimen name="status_bar_height_portrait">102.0px</dimen>
     <dimen name="status_bar_height_landscape">30dp</dimen>
     <dimen name="rounded_corner_radius">73px</dimen>
     <dimen name="rounded_corner_radius_top">73px</dimen>

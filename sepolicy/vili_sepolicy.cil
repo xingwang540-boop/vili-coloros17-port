@@ -83,3 +83,9 @@
 (allow appdomain vendor_system_prop (file (read open getattr map)))
 (allow isolated_app vendor_system_prop (file (read open getattr map)))
 (allow init sysfs_fs_f2fs (file (setattr)))
+
+; Allow system init (zz_vili_port.rc) to set persist.vendor.sensors.* and sensors.qti / system_suspend access
+(allow init vendor_sensors_prop (property_service (set)))
+(allow vendor_sensors_qti device (chr_file (read write open ioctl getattr)))
+(allow vendor_sensors_qti ion_device (chr_file (read write open ioctl getattr map)))
+(allow system_suspend vendor_default_prop (file (read open getattr map)))

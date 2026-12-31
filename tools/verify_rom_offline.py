@@ -37,22 +37,35 @@ def check_selinux_xattrs(part_dir: Path) -> None:
     print(f"  [PASS] {part_dir.name}: {total:,} entries, 0 missing security.selinux")
 
 
-def check_no_stale_preopt(tree: Path) -> None:
+def check_no_stale_preopt(tree: Path, targets: list[str]) -> None:
     stale = []
-    for rel in [
-        "system/system/framework/oplus-services.jar.fsv_meta",
-        "system/system/framework/services.jar.fsv_meta",
-        "system/system/bin/surfaceflinger.fsv_meta",
-        "system_ext/lib64/libupdateprof.qti.so.fsv_meta",
-        "system_ext/lib64/libtrigger-handler.so.fsv_meta",
-    ]:
-        p = tree / rel
-        if p.exists():
-            stale.append(str(p))
-    for base in (tree / "system/system/framework/oat").glob("*"):
-        for nm in ("oplus-services", "services"):
+    if "system" in targets:
+        for rel in [
+            "system/system/framework/oplus-services.jar.fsv_meta",
+            "system/system/framework/services.jar.fsv_meta",
+            "system/system/bin/surfaceflinger.fsv_meta",
+        ]:
+            p = tree / rel
+            if p.exists():
+                stale.append(str(p))
+        for base in (tree / "system/system/framework/oat").glob("*"):
+            for nm in ("oplus-services", "services"):
+                for ext in (".odex", ".vdex", ".art"):
+                    p = base / f"{nm}{ext}"
+                    if p.exists():
+                        stale.append(str(p))
+    if "system_ext" in targets:
+        for rel in [
+            "system_ext/lib64/libupdateprof.qti.so.fsv_meta",
+            "system_ext/lib64/libtrigger-handler.so.fsv_meta",
+            "system_ext/framework/oplus-telephony-common.jar.fsv_meta",
+        ]:
+            p = tree / rel
+            if p.exists():
+                stale.append(str(p))
+        for base in (tree / "system_ext/framework/oat").glob("*"):
             for ext in (".odex", ".vdex", ".art"):
-                p = base / f"{nm}{ext}"
+                p = base / f"oplus-telephony-common{ext}"
                 if p.exists():
                     stale.append(str(p))
     if stale:
@@ -81,7 +94,7 @@ def main() -> None:
 
     print("=== [Verify 2/6] Zero stale preopt / fs-verity metadata ===")
     if any(p in targets for p in ("system", "system_ext")):
-        check_no_stale_preopt(tree)
+        check_no_stale_preopt(tree, targets)
     else:
         print("  [SKIP] system/system_ext not in targets")
 
@@ -91,6 +104,7 @@ def main() -> None:
     if "system" in targets:
         subprocess.run(["python3", str(tools / "patch_oplus_services.py"), "--check", str(tree / "system/system/framework/oplus-services.jar")], check=True)
         subprocess.run(["python3", str(tools / "patch_services_soundtrigger.py"), "--check", str(tree / "system/system/framework/services.jar")], check=True)
+        subprocess.run(["python3", str(tools / "patch_oplus_perf_waits.py"), "--check", "--min-patched", "4", str(tree / "system/system")], check=True)
     if "system_ext" in targets:
         subprocess.run([
             "python3",
@@ -99,6 +113,8 @@ def main() -> None:
             str(tree / "system_ext/lib64/libupdateprof.qti.so"),
             str(tree / "system_ext/lib64/libtrigger-handler.so"),
         ], check=True)
+        subprocess.run(["python3", str(tools / "patch_oplus_perf_waits.py"), "--check", "--min-patched", "0", str(tree / "system_ext")], check=True)
+        subprocess.run(["python3", str(tools / "patch_oplus_telephony.py"), "--check", str(tree / "system_ext/framework/oplus-telephony-common.jar")], check=True)
 
     print("=== [Verify 4/6] property_contexts conflict check ===")
     pctx = [
@@ -147,17 +163,41 @@ def main() -> None:
             if req not in mm_lines:
                 raise SystemExit(f"FAIL: my_manifest/build.prop missing {req!r}")
         mp_lines = (tree / "system/my_product/build.prop").read_text(encoding="utf-8", errors="ignore").splitlines()
-        hole_hits = [l for l in mp_lines if l == "ro.oplus.display.screenhole.positon=513,0:567,84"]
+        hole_hits = [l for l in mp_lines if l == "ro.oplus.display.screenhole.positon=513,24:567,78"]
         if len(hole_hits) != 1:
-            raise SystemExit(f"FAIL: expected exactly 1 screenhole=513,0:567,84, got {len(hole_hits)}")
-        for bad_prefix in ("ro.oplus.resolution.high=", "ro.oplus.resolution.low=", "persist.oplus.display.vrr=1"):
+            raise SystemExit(f"FAIL: expected exactly 1 screenhole=513,24:567,78, got {len(hole_hits)}")
+        if "ro.oplus.fusionlight=false" not in mp_lines:
+            raise SystemExit("FAIL: my_product/build.prop missing ro.oplus.fusionlight=false")
+        for bad_prefix in (
+            "ro.oplus.resolution.high=",
+            "ro.oplus.resolution.low=",
+            "persist.oplus.display.vrr=1",
+            "ro.vendor.display.sensortype=",
+        ):
             bad = [l for l in mp_lines if l.startswith(bad_prefix)]
             if bad:
                 raise SystemExit(f"FAIL: my_product/build.prop still has {bad!r}")
         disp_xml = (tree / "system/my_product/etc/permissions/oplus.product.display_features.xml").read_text(encoding="utf-8", errors="ignore")
         disp_xml_nc = re.sub(r"<!--.*?-->", "", disp_xml, flags=re.S)
-        if re.search(r'<(?:oplus-)?feature\s+name="oplus\.software\.display\.origin_roundcorner_support"', disp_xml_nc):
-            raise SystemExit("FAIL: oplus.software.display.origin_roundcorner_support is still active!")
+        for bad_dfeat in (
+            "oplus.software.display.origin_roundcorner_support",
+            "oplus.software.display.dual_lightsensor_support",
+        ):
+            if re.search(r'<(?:oplus-)?feature\s+name="' + re.escape(bad_dfeat) + r'"', disp_xml_nc):
+                raise SystemExit(f"FAIL: {bad_dfeat} is still active in oplus.product.display_features.xml!")
+        ext_feat_path = tree / "system/my_product/etc/extension/com.oplus.oplus-feature.xml"
+        if ext_feat_path.is_file():
+            ext_nc = re.sub(r"<!--.*?-->", "", ext_feat_path.read_text(encoding="utf-8", errors="ignore"), flags=re.S)
+            for req_ef in ("oplus.software.side_fingerprint", "oplus.software.radio.jp_signal_strength"):
+                if not re.search(r'<(?:oplus-)?feature\s+name="' + re.escape(req_ef) + r'"', ext_nc):
+                    raise SystemExit(f"FAIL: {req_ef} missing from com.oplus.oplus-feature.xml!")
+            if re.search(r'<(?:oplus-)?feature\s+name="oplus\.software\.radio\.nsa_signal_optim"', ext_nc):
+                raise SystemExit("FAIL: oplus.software.radio.nsa_signal_optim is still active in com.oplus.oplus-feature.xml!")
+        sys_init_txt = (tree / "system/system/etc/init/hw/init.rc").read_text(encoding="utf-8", errors="ignore")
+        pos_core = sys_init_txt.find("class_start core")
+        pos_hal = sys_init_txt.find("class_start hal")
+        if pos_core == -1 or pos_hal == -1 or pos_core > pos_hal:
+            raise SystemExit(f"FAIL: system init.rc class_start core ({pos_core}) must appear before class_start hal ({pos_hal})")
         ov_dir = tree / "system/my_product/overlay"
         bad_ov = [p.name for p in ov_dir.iterdir() if "23821" in p.name or "23893" in p.name] if ov_dir.is_dir() else []
         if bad_ov:
@@ -166,11 +206,21 @@ def main() -> None:
         for bad_hal in ("vendor.oplus.hardware.commondcs", "vendor.oplus.hardware.osense.client"):
             if bad_hal in vintf_txt:
                 raise SystemExit(f"FAIL: VINTF manifest still declares {bad_hal}")
-        print("  [PASS] system: /mnt/vendor/my_* symlinks, OnePlus brand, props, XML, overlays, VINTF clean")
+        print("  [PASS] system: /mnt/vendor/my_* symlinks, OnePlus brand, props, XML, init.rc order, overlays, VINTF clean")
+
+    if "system_ext" in targets:
+        loc_rc = tree / "system_ext/etc/init/loc_sys_service.rc"
+        if loc_rc.is_file():
+            loc_lines = [l.strip() for l in loc_rc.read_text(encoding="utf-8", errors="ignore").splitlines()]
+            if any(l.startswith("start loc_sys_service") for l in loc_lines):
+                raise SystemExit("FAIL: loc_sys_service.rc still has active start loc_sys_service!")
+            if "disabled" not in loc_lines:
+                raise SystemExit("FAIL: loc_sys_service.rc missing 'disabled' directive!")
+            print("  [PASS] system_ext: loc_sys_service.rc disabled")
 
     if "product" in targets:
         rro_specs = [
-            (tree / "product/overlay/ViliFrameworkOverlay/ViliFrameworkOverlay.apk", "android", ("V 84 H 27", "rounded_corner_radius")),
+            (tree / "product/overlay/ViliFrameworkOverlay/ViliFrameworkOverlay.apk", "android", ("V 102 H 27", "rounded_corner_radius")),
             (tree / "product/overlay/ViliOplusFrameworkOverlay/ViliOplusFrameworkOverlay.apk", "oplus", ("config_oplusMainDisplaySoftRoundedCornerEnable", "false")),
         ]
         for apk, target_pkg, res_tokens in rro_specs:
@@ -189,7 +239,17 @@ def main() -> None:
             for tok in res_tokens:
                 if tok not in rdump:
                     raise SystemExit(f"FAIL: {apk.name} resources missing {tok!r}")
-        print("  [PASS] product: ViliFrameworkOverlay & ViliOplusFrameworkOverlay verified with aapt2")
+        zz_rc = tree / "product/etc/init/zz_vili_port.rc"
+        zz_lines = [l.strip() for l in zz_rc.read_text(encoding="utf-8", errors="ignore").splitlines()]
+        for req_zz in (
+            "setprop vendor.fingerprint.aidl.support 0",
+            "setprop persist.vendor.sensors.allow_non_default_discovery true",
+        ):
+            if req_zz not in zz_lines:
+                raise SystemExit(f"FAIL: product/etc/init/zz_vili_port.rc missing {req_zz!r}")
+        if any(l.startswith("class_start early_hal") for l in zz_lines):
+            raise SystemExit("FAIL: product/etc/init/zz_vili_port.rc still has active class_start early_hal!")
+        print("  [PASS] product: ViliFrameworkOverlay, ViliOplusFrameworkOverlay & zz_vili_port.rc verified")
 
     print("=== ALL OFFLINE CHECKS PASSED ===")
 
