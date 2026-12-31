@@ -1,213 +1,397 @@
-name: Fast Patch product.img (Dev Auto-ADB & vilidev)
+name: Audit Built Baseline ROM (Display, Overlays, Not-Support, About Device, secilc)
 
 on:
   workflow_dispatch:
-    inputs:
-      dev_adb_pubkey:
-        description: "Ephemeral ADB public key line (NOT committed to repo)"
-        required: true
-        type: string
 
 permissions:
   contents: read
 
 jobs:
-  patch-product:
+  audit-vili:
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 15
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Install erofs-utils
+      - name: Install tools
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq erofs-utils attr python3
+          sudo apt-get install -y -qq \
+            erofs-utils attr zstd qemu-user-static python3 unzip aapt curl git
+          mkdir -p /opt/otatools/bin /opt/otatools/lib64
+          curl -fsSL "https://raw.githubusercontent.com/toraidl/coloros_port/HEAD/otatools/bin/aapt2" -o /opt/otatools/bin/aapt2
+          chmod +x /opt/otatools/bin/aapt2
+          git clone --depth=1 --filter=blob:none --sparse https://github.com/toraidl/coloros_port.git /tmp/cos_otatools
+          git -C /tmp/cos_otatools sparse-checkout set otatools/lib64
+          cp -a /tmp/cos_otatools/otatools/lib64/* /opt/otatools/lib64/
+          rm -rf /tmp/cos_otatools
+          echo "/opt/otatools/lib64" | sudo tee /etc/ld.so.conf.d/otatools.conf >/dev/null
+          sudo ldconfig
+          echo "/opt/otatools/bin" >> "$GITHUB_PATH"
 
-      - name: Build product_dev_adb.img (auto-ADB + /metadata/vilidev hot-fix engine)
+      - name: Download built-baseline-v1 + base-inputs-v1 and mount RO
         env:
           GH_TOKEN: ${{ github.token }}
-          DEV_PUBKEY: ${{ inputs.dev_adb_pubkey }}
         run: |
-          mkdir -p /tmp/fp /tmp/out_prod
-          gh release download fast-product-v1 --repo "${{ github.repository }}" --dir /tmp/fp
-          sudo mkdir -p /mnt/p_ro /tmp/p_rw
-          sudo mount -t erofs -o ro,loop /tmp/fp/product_cur.img /mnt/p_ro
-          sudo cp -a --preserve=all /mnt/p_ro/. /tmp/p_rw/
-          sudo umount /mnt/p_ro
+          mkdir -p /work/built /work/base /tmp/dl_built /tmp/dl_base /tmp/audit
+          gh release download built-baseline-v1 --repo "${{ github.repository }}" --dir /tmp/dl_built
+          cat /tmp/dl_built/built_baseline.tar.zst.part-* | tar --zstd -xf - -C /work/built
+          rm -rf /tmp/dl_built
 
-          # 1. /dev/ion & /dev/socket/oplus_dnsproxyd file_contexts
-          sudo python3 - /tmp/p_rw/etc/selinux/product_file_contexts sepolicy/vili_product_file_contexts <<'PY'
-          import sys, pathlib
-          fc = pathlib.Path(sys.argv[1])
-          extra = [l.strip() for l in pathlib.Path(sys.argv[2]).read_text(encoding="utf-8").splitlines() if l.strip()]
-          lines = fc.read_text(encoding="utf-8", errors="ignore").splitlines()
-          for e in extra:
-              k = e.split()[0]
-              if not any(l.strip().startswith(k + " ") or l.strip().startswith(k + "\t") for l in lines):
-                  lines.append(e)
-          with open(fc, "r+", encoding="utf-8") as f:
-              f.write("\n".join(lines) + "\n"); f.truncate()
+          gh release download base-inputs-v1 --repo "${{ github.repository }}" --dir /tmp/dl_base
+          cat /tmp/dl_base/vili_base.tar.zst.part-* | tar --zstd -xf - -C /work/base
+          rm -rf /tmp/dl_base
+
+          sudo mkdir -p /mnt/s /mnt/se /mnt/p /mnt/v /mnt/o /mnt/bp
+          sudo mount -t erofs -o ro,loop /work/built/system.img /mnt/s
+          sudo mount -t erofs -o ro,loop /work/built/system_ext.img /mnt/se
+          sudo mount -t erofs -o ro,loop /work/built/product.img /mnt/p
+          sudo mount -t erofs -o ro,loop /work/built/vendor.img /mnt/v
+          sudo mount -t erofs -o ro,loop /work/base/odm.img /mnt/o
+          sudo mount -t erofs -o ro,loop /work/base/product.img /mnt/bp
+          ls -lh /work/built /work/base
+
+      - name: Audit 01 - XML validity, my_* mount layout, and secilc -c 31 su test
+        run: |
+          {
+            echo "=== 1. XML SYNTAX CHECK across my_*/etc, product/etc, system_ext/etc ==="
+            sudo python3 - <<'PY'
+          import os, xml.etree.ElementTree as ET
+          roots = ["/mnt/p/etc", "/mnt/se/etc"]
+          for nm in sorted(os.listdir("/mnt/s")):
+              if nm.startswith("my_"):
+                  p = f"/mnt/s/{nm}/etc"
+                  if os.path.isdir(p):
+                      roots.append(p)
+          bad = 0; total = 0
+          for r in roots:
+              for dp, dns, fns in os.walk(r):
+                  for fn in fns:
+                      if not fn.endswith(".xml"):
+                          continue
+                      fp = os.path.join(dp, fn)
+                      total += 1
+                      try:
+                          ET.parse(fp)
+                      except Exception as e:
+                          bad += 1
+                          print(f"XML_ERROR: {fp}: {e}")
+          print(f"XML_CHECK_SUMMARY: total={total} errors={bad}")
           PY
 
-          # 2. SELinux CIL rules (+ dev-only permissive su domain for autoadb & vilidev hot-fix bind-mount)
-          sudo python3 - /tmp/p_rw/etc/selinux/product_sepolicy.cil <<'PY'
-          import sys, pathlib
-          p = pathlib.Path(sys.argv[1])
-          txt = p.read_text(encoding="utf-8", errors="ignore")
-          add = [
-              "(allow vendor_hal_keymaster_qti device (chr_file (read write open ioctl getattr map)))",
-              "(allow vendor_hal_gatekeeper_qti device (chr_file (read write open ioctl getattr map)))",
-              "(allow lmkd vendor_default_prop (file (read open getattr map)))",
-              "(allow init oppo_reserve_file (dir (mounton)))",
-              "(typepermissive su)",
-              "(allow init su (process (transition rlimitinh siginh noatsecure)))",
-              "(allow su shell_exec (file (entrypoint read execute open getattr map)))",
-              "(allow su system_file (file (entrypoint read execute open getattr map)))",
-          ]
-          lines = txt.splitlines()
-          for r in add:
-              if r not in txt:
-                  lines.append(r)
-          with open(p, "r+", encoding="utf-8") as f:
-              f.write("\n".join(lines) + "\n"); f.truncate()
-          PY
-
-          # 3. Install ephemeral dev ADB public key (never committed to git)
-          printf '%s\n' "$DEV_PUBKEY" | sudo tee /tmp/p_rw/etc/vili_dev_adbkey.pub >/dev/null
-          sudo chown 0:0 /tmp/p_rw/etc/vili_dev_adbkey.pub
-          sudo chmod 644 /tmp/p_rw/etc/vili_dev_adbkey.pub
-          sudo setfattr -h -n security.selinux -v u:object_r:system_file:s0 /tmp/p_rw/etc/vili_dev_adbkey.pub
-
-          # 4. Install vilidev hot-fix bind-mount script (runs on post-fs-data)
-          sudo tee /tmp/p_rw/etc/init/vili_dev_bind.sh >/dev/null <<'SH'
-          #!/system/bin/sh
-          O=/metadata/vili_trace/dev_bind.txt
-          mkdir -p /metadata/vili_trace
-          echo "=== vilidev $(cat /proc/uptime 2>/dev/null) ===" > "$O"
-          for R in /metadata/vilidev /data/local/tmp/vilidev; do
-              [ -d "$R" ] || continue
-              cd "$R" || continue
-              find . -type f | while read -r f; do
-                  rel="${f#./}"
-                  t="/$rel"
-                  [ -e "$t" ] || { echo "skip (no target): $t" >> "$O"; continue; }
-                  ctx=$(ls -Zd "$t" 2>/dev/null | awk '{print $1}')
-                  chown "$(stat -c %u:%g "$t")" "$f" 2>/dev/null || true
-                  chmod "$(stat -c %a "$t")" "$f" 2>/dev/null || true
-                  [ -n "$ctx" ] && chcon "$ctx" "$f" 2>/dev/null || true
-                  mount -o bind "$R/$rel" "$t" && echo "bind OK: $t ($ctx)" >> "$O" || echo "bind FAIL: $t" >> "$O"
+            echo ""
+            echo "=== 2. /mnt/s top-level my_* and mnt layout ==="
+            ls -la /mnt/s/mnt /mnt/s/mnt/vendor 2>/dev/null || true
+            ls -ld /mnt/s/my_* /mnt/v/etc/vintf 2>/dev/null || true
+            for d in /mnt/s/my_*; do
+              [ -d "$d" ] || continue
+              echo "--- $d subdirs ---"
+              ls -la "$d" 2>/dev/null || true
+              for sub in app priv-app lib lib64 overlay product_overlay; do
+                if [ -d "$d/$sub" ]; then
+                  echo "  [$sub] ($(ls -1 "$d/$sub" 2>/dev/null | wc -l) entries):"
+                  ls -1 "$d/$sub" 2>/dev/null | head -n 40
+                fi
               done
-          done
-          SH
-          sudo chown 0:2000 /tmp/p_rw/etc/init/vili_dev_bind.sh
-          sudo chmod 755 /tmp/p_rw/etc/init/vili_dev_bind.sh
-          sudo setfattr -h -n security.selinux -v u:object_r:system_file:s0 /tmp/p_rw/etc/init/vili_dev_bind.sh
+            done
 
-          # 5. Install auto-ADB & ANR snapshot script (runs on boot_completed=1)
-          sudo tee /tmp/p_rw/etc/init/vili_autoadb.sh >/dev/null <<'SH'
-          #!/system/bin/sh
-          D=/metadata/vili_trace
-          mkdir -p "$D"
-          # Snapshot existing ANRs and boot info for instant diagnosis
-          if [ -d /data/anr ]; then
-              ls -la /data/anr > "$D/anr_list.txt" 2>&1
-              latest=$(ls -t /data/anr/* 2>/dev/null | head -n 1)
-              if [ -n "$latest" ]; then
-                  head -c 262144 "$latest" | gzip -c > "$D/latest_anr.gz" 2>/dev/null || true
-              fi
-          fi
-          # Authorize ephemeral local debug key and enable ADB cleanly
-          mkdir -p /data/misc/adb
-          if [ -f /product/etc/vili_dev_adbkey.pub ]; then
-              if ! grep -qFf /product/etc/vili_dev_adbkey.pub /data/misc/adb/adb_keys 2>/dev/null; then
-                  cat /product/etc/vili_dev_adbkey.pub >> /data/misc/adb/adb_keys
-              fi
-              chown 1000:2000 /data/misc/adb/adb_keys 2>/dev/null || true
-              chmod 640 /data/misc/adb/adb_keys 2>/dev/null || true
-              restorecon /data/misc/adb/adb_keys 2>/dev/null || true
-          fi
-          settings put global development_settings_enabled 1 2>/dev/null || true
-          settings put global adb_enabled 1 2>/dev/null || true
-          setprop persist.sys.usb.config mtp,adb
-          setprop sys.usb.config mtp,adb
-          start adbd 2>/dev/null || true
-          i=0
-          while [ "$i" -lt 24 ]; do
-              echo "$i $(cat /proc/uptime 2>/dev/null) usb=$(getprop sys.usb.state)/$(getprop sys.usb.config) adbd=$(getprop init.svc.adbd)" >> "$D/autoadb.txt"
-              if [ "$(getprop init.svc.adbd)" != "running" ]; then
-                  settings put global adb_enabled 1 2>/dev/null || true
-                  setprop sys.usb.config none
-                  sleep 1
-                  setprop sys.usb.config mtp,adb
-                  start adbd 2>/dev/null || true
-              fi
-              sleep 5
-              i=$((i + 1))
-          done
-          SH
-          sudo chown 0:2000 /tmp/p_rw/etc/init/vili_autoadb.sh
-          sudo chmod 755 /tmp/p_rw/etc/init/vili_autoadb.sh
-          sudo setfattr -h -n security.selinux -v u:object_r:system_file:s0 /tmp/p_rw/etc/init/vili_autoadb.sh
+            echo ""
+            echo "=== 3. SECILC -c 31 TEST FOR product_dev_adb.img (typepermissive su) ==="
+            sudo rm -rf /tmp/rt_apex /tmp/sec_test
+            sudo mkdir -p /tmp/rt_apex /tmp/sec_test/{system,system_ext,product,vendor,odm,tmp,dev,usr/bin,apex/com.android.runtime}
+            sudo cp /usr/bin/qemu-aarch64-static /tmp/sec_test/usr/bin/qemu-aarch64-static
+            sudo chmod 755 /tmp/sec_test/usr/bin/qemu-aarch64-static
+            sudo unzip -q -o /mnt/s/system/apex/com.android.runtime.apex apex_payload.img -d /tmp/rt_apex
+            sudo mount -o ro,loop /tmp/rt_apex/apex_payload.img /tmp/sec_test/apex/com.android.runtime
+            sudo mount --bind /mnt/s/system /tmp/sec_test/system
+            sudo mount --bind /mnt/se /tmp/sec_test/system_ext
+            sudo mount --bind /mnt/p /tmp/sec_test/product
+            sudo mount --bind /mnt/v /tmp/sec_test/vendor
+            sudo mount --bind /mnt/o /tmp/sec_test/odm
+            sudo mount --bind /dev /tmp/sec_test/dev
 
-          # 6. Hook both scripts in /product/etc/init/zz_vili_dev.rc
-          sudo tee /tmp/p_rw/etc/init/zz_vili_dev.rc >/dev/null <<'RC'
-          on post-fs-data
-              exec u:r:su:s0 root root -- /system/bin/sh /product/etc/init/vili_dev_bind.sh
+            cp /mnt/p/etc/selinux/product_sepolicy.cil /tmp/sec_test_prod.cil
+            cat >> /tmp/sec_test_prod.cil <<'CIL'
+          (allow vendor_hal_keymaster_qti device (chr_file (read write open ioctl getattr map)))
+          (allow vendor_hal_gatekeeper_qti device (chr_file (read write open ioctl getattr map)))
+          (allow lmkd vendor_default_prop (file (read open getattr map)))
+          (allow init oppo_reserve_file (dir (mounton)))
+          (typepermissive su)
+          (allow init su (process (transition rlimitinh siginh noatsecure)))
+          (allow su shell_exec (file (entrypoint read execute open getattr map)))
+          (allow su system_file (file (entrypoint read execute open getattr map)))
+          CIL
+            sudo cp /tmp/sec_test_prod.cil /tmp/sec_test/tmp/test_prod.cil
+            VER=$(tr -d '\r\n' < /mnt/v/etc/selinux/plat_sepolicy_vers.txt)
+            echo "plat_sepolicy_vers=$VER"
+            set +e
+            sudo chroot /tmp/sec_test /usr/bin/qemu-aarch64-static /system/bin/secilc \
+              -m -M true -G -N -c 31 \
+              /system/etc/selinux/plat_sepolicy.cil \
+              /system/etc/selinux/mapping/${VER}.cil \
+              /system/etc/selinux/mapping/${VER}.compat.cil \
+              /system_ext/etc/selinux/system_ext_sepolicy.cil \
+              /system_ext/etc/selinux/mapping/${VER}.cil \
+              /system_ext/etc/selinux/mapping/${VER}.compat.cil \
+              /tmp/test_prod.cil \
+              /product/etc/selinux/mapping/${VER}.cil \
+              /vendor/etc/selinux/plat_pub_versioned.cil \
+              /vendor/etc/selinux/vendor_sepolicy.cil \
+              /odm/etc/selinux/odm_sepolicy.cil \
+              -o /tmp/sepolicy_dev_31 -f /dev/null 2>&1
+            EC=$?
+            echo "SECILC_DEV_ADB_EXIT=$EC"
+            [ -f /tmp/sec_test/tmp/sepolicy_dev_31 ] && ls -lh /tmp/sec_test/tmp/sepolicy_dev_31
+            set -e
+            for d in /tmp/sec_test/dev /tmp/sec_test/odm /tmp/sec_test/vendor /tmp/sec_test/product /tmp/sec_test/system_ext /tmp/sec_test/system /tmp/sec_test/apex/com.android.runtime; do
+              mountpoint -q "$d" && sudo umount "$d" || true
+            done
+            sudo rm -rf /tmp/rt_apex /tmp/sec_test /tmp/sec_test_prod.cil
+          } > /tmp/audit/01_xml_and_my_mounts.txt
 
-          on property:sys.boot_completed=1
-              start vili_autoadb
+      - name: Audit 02 - Display overlays, rounded corners, cutouts, and build.prop files
+        run: |
+          {
+            echo "=== 1. ALL OVERLAY APKs ==="
+            for r in /mnt/s/my_*/overlay /mnt/p/overlay /mnt/se/overlay /mnt/bp/overlay; do
+              [ -d "$r" ] || continue
+              echo "--- $r ---"
+              find "$r" -name "*.apk" -exec ls -lh {} + 2>/dev/null | sort -k9
+            done
 
-          service vili_autoadb /system/bin/sh /product/etc/init/vili_autoadb.sh
-              user root
-              group root system shell log readproc
-              seclabel u:r:su:s0
-              oneshot
-              disabled
-          RC
-          sudo chown 0:0 /tmp/p_rw/etc/init/zz_vili_dev.rc
-          sudo chmod 644 /tmp/p_rw/etc/init/zz_vili_dev.rc
-          sudo setfattr -h -n security.selinux -v u:object_r:system_file:s0 /tmp/p_rw/etc/init/zz_vili_dev.rc
+            echo ""
+            echo "=== 2. AAPT2 DUMP OF RELEVANT DISPLAY / CORNER / CUTOUT / FOLD / VILI OVERLAYS ==="
+            for r in /mnt/s/my_*/overlay /mnt/p/overlay /mnt/se/overlay /mnt/bp/overlay; do
+              [ -d "$r" ] || continue
+              find "$r" -name "*.apk" | sort | while read -r apk; do
+                bn=$(basename "$apk")
+                if echo "$bn" | grep -qiE 'display|cutout|corner|round|framework|SystemUI|238|239|240|242|OP|fold|screen|vili|infinity|android|oplus'; then
+                  echo ">>> OVERLAY: $apk <<<"
+                  /opt/otatools/bin/aapt2 dump badging "$apk" 2>/dev/null | head -n 5 || true
+                  /opt/otatools/bin/aapt2 dump xmltree "$apk" --file AndroidManifest.xml 2>/dev/null | grep -E 'package=|targetPackage|isStatic|priority|requiredSystemProperty' | head -n 15 || true
+                  /opt/otatools/bin/aapt2 dump resources "$apk" 2>/dev/null | grep -E -A 2 'config_mainBuiltInDisplayCutout|config_secondaryBuiltInDisplayCutout|rounded_corner|status_bar_height|fold|displayUniqueId|screen|aspect|resolution|density|notch|hole|hetero|config_maskMainBuiltInDisplayCutout|config_displayCutout|config_corner|radius|corner' | head -n 80 || true
+                fi
+              done
+            done
 
-          # 7. Verify 0 missing security.selinux xattrs across entire product tree (incl root)
-          sudo python3 - /tmp/p_rw <<'PY'
-          import os, sys
-          root = sys.argv[1]
-          miss = 0; total = 1
-          try:
-              os.getxattr(root, b"security.selinux", follow_symlinks=False)
-          except OSError:
-              miss += 1
-          for dp, dns, fns in os.walk(root):
-              for nm in dns + fns:
-                  total += 1
-                  try:
-                      os.getxattr(os.path.join(dp, nm), b"security.selinux", follow_symlinks=False)
-                  except OSError:
-                      miss += 1
-                      print("MISSING:", os.path.join(dp, nm))
-          print(f"product xattr check: total={total} missing={miss}")
-          assert miss == 0
+            echo ""
+            echo "=== 3. FULL /mnt/s/my_product/build.prop ==="
+            cat /mnt/s/my_product/build.prop 2>/dev/null || true
+
+            echo ""
+            echo "=== 4. FULL /mnt/s/my_manifest/build.prop ==="
+            cat /mnt/s/my_manifest/build.prop 2>/dev/null || true
+
+            echo ""
+            echo "=== 5. FILTERED BUILD.PROPS ACROSS ALL PARTITIONS ==="
+            for f in /mnt/s/system/build.prop /mnt/s/my_*/build.prop /mnt/se/etc/build.prop /mnt/p/etc/build.prop /mnt/v/build.prop /mnt/o/etc/build.prop; do
+              [ -f "$f" ] || continue
+              echo "--- $f ---"
+              grep -iE 'display|density|rc\.|round|corner|cutout|hole|hetero|resolution|fold|tablet|screen|brand|model|manufacturer|market|device|name|region|prj|ota|oplusrom|ro\.sf\.|ro\.config\.|product\.|vrr|ltpo|adfr|refresh|dpi|lcd' "$f" || true
+            done
+          } > /tmp/audit/02_display_overlays_and_props.txt
+
+      - name: Audit 03 - 'not support' / '不支持' system app scan and feature XMLs
+        run: |
+          sudo python3 - <<'PY' > /tmp/audit/03_not_support_search.txt
+          import os, zipfile, re
+
+          print("=== 1. ALL APKS IN /my_*, /system, /system_ext, /product ===")
+          scan_roots = [
+              "/mnt/s/system/app", "/mnt/s/system/priv-app",
+              "/mnt/se/app", "/mnt/se/priv-app",
+              "/mnt/p/app", "/mnt/p/priv-app",
+          ]
+          for nm in sorted(os.listdir("/mnt/s")):
+              if nm.startswith("my_"):
+                  for sub in ("app", "priv-app", "del-app"):
+                      d = f"/mnt/s/{nm}/{sub}"
+                      if os.path.isdir(d):
+                          scan_roots.append(d)
+          apk_list = []
+          for r in scan_roots:
+              if not os.path.isdir(r):
+                  continue
+              items = []
+              for dp, dns, fns in os.walk(r):
+                  for fn in fns:
+                      if fn.endswith(".apk"):
+                          items.append(os.path.join(dp, fn))
+                          apk_list.append(os.path.join(dp, fn))
+              print(f"  {r}: {len(items)} APKs")
+              if "/my_" in r:
+                  for it in sorted(items)[:50]:
+                      print(f"    {it}")
+
+          print("\n=== 2. SEARCH FOR 'not support' / 'Not support' / '不支持' IN KEY JARS & APKS ===")
+          needles = [
+              re.compile(rb"[\x20-\x7e]{0,40}not support[\x20-\x7e]{0,60}", re.I),
+              re.compile(rb"[\x20-\x7e]{0,20}(?:\xe4\xb8\x8d\xe6\x94\xaf\xe6\x8c\x81|\xe6\x9a\x82\xe4\xb8\x8d\xe6\x94\xaf\xe6\x8c\x81)[\x20-\x7e]{0,30}"),
+          ]
+          key_targets = []
+          for d in ["/mnt/s/system/framework", "/mnt/se/framework"]:
+              if os.path.isdir(d):
+                  for fn in sorted(os.listdir(d)):
+                      if fn.endswith(".jar") and any(k in fn.lower() for k in ["oplus", "framework", "services", "color"]):
+                          key_targets.append(os.path.join(d, fn))
+          app_re = re.compile(r"launcher|settings|systemui|gallery|photos|clock|alarm|calculat|calendar|note|weather|filemanager|music|record|dialer|contact|mms|sms|camera|theme|store|market|browser|safety|security", re.I)
+          for ap in sorted(apk_list):
+              if app_re.search(os.path.basename(ap)):
+                  key_targets.append(ap)
+
+          for tp in key_targets:
+              hits = set()
+              try:
+                  with zipfile.ZipFile(tp, "r") as zf:
+                      for nm in zf.namelist():
+                          if not (nm.endswith(".dex") or nm == "resources.arsc"):
+                              continue
+                          data = zf.read(nm)
+                          for pat in needles:
+                              for m in pat.finditer(data):
+                                  s = m.group(0).decode("utf-8", "ignore").strip()
+                                  # Filter overly noisy generic HTTP/MIME/camera codec strings
+                                  if len(s) < 6 or any(skip in s.lower() for skip in ["ssl", "tls", "charset", "encoding", "cipher", "codec", "mime", "http", "algorithm"]):
+                                      continue
+                                  if any(k in s.lower() for k in ["not support", "不支持"]):
+                                      hits.add(f"[{nm}] {s[:110]}")
+                                  if len(hits) >= 25:
+                                      break
+                          if len(hits) >= 25:
+                              break
+              except Exception as e:
+                  print(f"ERR {tp}: {e}")
+              if hits:
+                  # Prioritize brand/device/region/oplus/app-level hits
+                  prio = [h for h in sorted(hits) if any(w in h.lower() for w in ["device", "model", "region", "country", "brand", "oplus", "oneplus", "app", "this ", "current", "feature", "system", "version", "os", "fold", "pad", "tablet", "不支持", "暂不支持"])]
+                  show = prio[:12] if prio else sorted(hits)[:8]
+                  print(f"TARGET: {tp} (total={len(hits)})")
+                  for h in show:
+                      print(f"  {h}")
+
+          print("\n=== 3. CHECK my_*/etc/permissions & extension XMLs FOR fold / tablet / brand / region / model / device ===")
+          pat_xml = re.compile(r"fold|tablet|pad\b|23821|23893|PJZ110|OP5D0DL1|brand|manufacturer|oplus\.hardware\.type", re.I)
+          for nm in sorted(os.listdir("/mnt/s")):
+              if not nm.startswith("my_"):
+                  continue
+              for sub in ("etc/permissions", "etc/extension", "etc/sysconfig"):
+                  d = f"/mnt/s/{nm}/{sub}"
+                  if not os.path.isdir(d):
+                      continue
+                  for dp, dns, fns in os.walk(d):
+                      for fn in sorted(fns):
+                          if not fn.endswith(".xml"):
+                              continue
+                          fp = os.path.join(dp, fn)
+                          try:
+                              txt = open(fp, encoding="utf-8", errors="ignore").read()
+                          except Exception:
+                              continue
+                          matches = [l.strip() for l in txt.splitlines() if pat_xml.search(l)]
+                          if matches:
+                              print(f"  XML {fp} ({len(matches)} matches):")
+                              for ml in matches[:10]:
+                                  print(f"    {ml[:160]}")
           PY
 
-          # 8. Pack EROFS & pad to exact existing product_a extent size (150835200 bytes) if it fits
-          sudo mkfs.erofs -zlz4hc -C65536 -T0 /tmp/out_prod/product_dev_adb.img /tmp/p_rw > /tmp/mkfs_p.log 2>&1
-          sudo fsck.erofs /tmp/out_prod/product_dev_adb.img
-          sudo chown "$USER:$USER" /tmp/out_prod/product_dev_adb.img
-          SZ=$(stat -c%s /tmp/out_prod/product_dev_adb.img)
-          echo "Raw packed product_dev_adb.img size: $SZ bytes (existing extent: 150835200 bytes)"
-          if [ "$SZ" -le 150835200 ]; then
-              truncate -s 150835200 /tmp/out_prod/product_dev_adb.img
-              sudo fsck.erofs /tmp/out_prod/product_dev_adb.img
-              echo "Zero-padded to exact 150835200 bytes & fsck.erofs PASS"
-          fi
-          sha256sum /tmp/out_prod/product_dev_adb.img > /tmp/out_prod/product_dev_adb.img.sha256
-          cat /tmp/out_prod/product_dev_adb.img.sha256
+      - name: Audit 04 - VINTF manifests, Settings.apk About Device hooks, and init my_* mounting
+        run: |
+          {
+            echo "=== 1. VINTF MANIFESTS (ALL vendor.oplus.hardware.* STILL DECLARED) ==="
+            for f in /mnt/s/system/etc/vintf/*.xml /mnt/s/system/etc/vintf/manifest/*.xml \
+                     /mnt/se/etc/vintf/*.xml /mnt/se/etc/vintf/manifest/*.xml \
+                     /mnt/p/etc/vintf/*.xml /mnt/p/etc/vintf/manifest/*.xml \
+                     /mnt/s/my_*/etc/vintf/*.xml /mnt/s/my_*/etc/vintf/manifest/*.xml; do
+              [ -f "$f" ] || continue
+              echo "--- $f ---"
+              grep -nE 'vendor\.oplus\.hardware\.|<name>|<fqname>' "$f" || true
+            done
 
-      - name: Upload product_dev_adb.img
+            echo ""
+            echo "=== 2. CHECK /mnt/s/system/framework & Settings.apk FOR AboutDevice / DeviceInfo / NotSupport ==="
+            python3 - <<'PY'
+          import os, zipfile, re
+          s_apk = "/mnt/se/priv-app/Settings/Settings.apk"
+          if not os.path.isfile(s_apk):
+              for dp, dns, fns in os.walk("/mnt/s"):
+                  if "Settings.apk" in fns and "priv-app" in dp:
+                      s_apk = os.path.join(dp, "Settings.apk"); break
+          print(f"Settings APK: {s_apk} ({os.path.getsize(s_apk):,} bytes)")
+          pats = [
+              ("About/DeviceInfo classes", re.compile(rb"Lcom/(?:oplus|android)/settings/[^\x00;]*(?:AboutDevice|MyDeviceInfo|DeviceInfo|VersionInfo|OtaUpdate|HardwareInfo|Processor|DeviceName|RamExpand)[^\x00;]*;")),
+              ("Oplus HAL refs", re.compile(rb"vendor\.oplus\.hardware\.[A-Za-z0-9._/]+")),
+              ("OTA/Cota/RomUpdate refs", re.compile(rb"com\.oplus\.(?:ota|cota|romupdate|sau)[A-Za-z0-9._/]*")),
+              ("Service/wait refs", re.compile(rb"IOplus[A-Za-z0-9]+")),
+          ]
+          with zipfile.ZipFile(s_apk, "r") as zf:
+              for label, pat in pats:
+                  found = set()
+                  for nm in zf.namelist():
+                      if nm.endswith(".dex"):
+                          for m in pat.finditer(zf.read(nm)):
+                              found.add(m.group(0).decode("utf-8", "ignore"))
+                  print(f"\n[{label}] ({len(found)} unique):")
+                  for x in sorted(found)[:60]:
+                      print(f"  {x}")
+          PY
+
+            echo ""
+            echo "=== 3. CHECK OPLUS INIT RC FILES FOR my_* / mnt/vendor / overlayfs / ro.product ==="
+            grep -rnE 'my_product|my_manifest|my_stock|my_region|my_heytap|my_bigball|overlay-overlay|mnt/vendor/my_|product/overlay' \
+              /mnt/s/system/etc/init /mnt/se/etc/init /mnt/p/etc/init /mnt/s/my_*/etc/init 2>/dev/null | head -n 120 || true
+
+            echo ""
+            echo "=== 4. CHECK OPLUS 'checkSupport' / 'isNotSupport' / 'ro.product.brand' IN oplus-framework/services ==="
+            python3 - <<'PY'
+          import os, zipfile, re
+          for jar in [
+              "/mnt/s/system/framework/oplus-framework.jar",
+              "/mnt/s/system/framework/oplus-services.jar",
+              "/mnt/s/system/framework/framework.jar",
+              "/mnt/s/system/framework/services.jar",
+          ]:
+              if not os.path.isfile(jar):
+                  continue
+              hits = set()
+              with zipfile.ZipFile(jar, "r") as zf:
+                  for nm in zf.namelist():
+                      if not nm.endswith(".dex"):
+                          continue
+                      d = zf.read(nm)
+                      for pat in [
+                          rb"ro\.product\.(?:brand|manufacturer|device|model|name)",
+                          rb"PJZ110|OP5D0DL1|23821|23893",
+                          rb"oplus\.hardware\.type\.fold",
+                          rb"This (?:device|app|feature) is not support[a-zA-Z0-9 .,'-]{0,40}",
+                          rb"isSupport[A-Za-z]{0,25}(?:Brand|Model|Device|Region|Fold)",
+                      ]:
+                          for m in re.finditer(pat, d):
+                              hits.add(m.group(0).decode("utf-8", "ignore"))
+              if hits:
+                  print(f"JAR {jar}:")
+                  for h in sorted(hits)[:40]:
+                      print(f"  {h}")
+          PY
+
+            echo ""
+            echo "=== 5. CHECK /mnt/s/system/etc/selinux/plat_sepolicy_vers / overlayfs / fstab in system ==="
+            ls -la /mnt/s/system/etc/fstab* /mnt/s/system/etc/init/hw/ 2>/dev/null || true
+            ls -la /mnt/s/my_product/etc/ 2>/dev/null | head -n 50 || true
+            ls -la /mnt/s/my_product/overlay/ 2>/dev/null || true
+          } > /tmp/audit/04_about_device_and_vintf.txt
+
+      - name: Cleanup mounts and show report sizes
+        run: |
+          for m in /mnt/s /mnt/se /mnt/p /mnt/v /mnt/o /mnt/bp; do
+            mountpoint -q "$m" && sudo umount "$m" || true
+          done
+          ls -lh /tmp/audit/
+
+      - name: Upload audit reports
         uses: actions/upload-artifact@v4
         with:
-          name: vili-product-dev-adb
-          path: /tmp/out_prod/
-          retention-days: 1
+          name: vili-audit
+          path: /tmp/audit/
+          retention-days: 3
