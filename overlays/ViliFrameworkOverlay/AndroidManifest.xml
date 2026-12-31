@@ -3,8 +3,10 @@
     package="com.viliport.overlay.android"
     android:versionCode="1"
     android:versionName="1.0">
+    <uses-sdk android:minSdkVersion="35" android:targetSdkVersion="37" />
     <overlay
         android:targetPackage="android"
         android:isStatic="true"
         android:priority="9999" />
+    <application android:hasCode="false" />
 </manifest>

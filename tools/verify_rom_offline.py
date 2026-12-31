@@ -9,6 +9,7 @@ Checks:
 4. Verifies property_contexts has 0 conflicts across all 5 partitions.
 """
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -74,17 +75,17 @@ def main() -> None:
     repo = Path(args[1])
     tools = repo / "tools"
 
-    print(f"=== [Verify 1/5] SELinux xattrs across target partitions: {targets} ===")
+    print(f"=== [Verify 1/6] SELinux xattrs across target partitions: {targets} ===")
     for part in targets:
         check_selinux_xattrs(tree / part)
 
-    print("=== [Verify 2/5] Zero stale preopt / fs-verity metadata ===")
+    print("=== [Verify 2/6] Zero stale preopt / fs-verity metadata ===")
     if any(p in targets for p in ("system", "system_ext")):
         check_no_stale_preopt(tree)
     else:
         print("  [SKIP] system/system_ext not in targets")
 
-    print("=== [Verify 3/5] Re-check binary & DEX patches for target partitions ===")
+    print("=== [Verify 3/6] Re-check binary & DEX patches for target partitions ===")
     if "vendor" in targets:
         subprocess.run(["python3", str(tools / "patch_vili_vendor_hals.py"), "--check", str(tree / "vendor")], check=True)
     if "system" in targets:
@@ -99,7 +100,7 @@ def main() -> None:
             str(tree / "system_ext/lib64/libtrigger-handler.so"),
         ], check=True)
 
-    print("=== [Verify 4/5] property_contexts conflict check ===")
+    print("=== [Verify 4/6] property_contexts conflict check ===")
     pctx = [
         str(tree / "system/system/etc/selinux/plat_property_contexts"),
         str(tree / "system_ext/etc/selinux/system_ext_property_contexts"),
@@ -110,7 +111,7 @@ def main() -> None:
     pctx = [p for p in pctx if Path(p).is_file()]
     subprocess.run(["python3", str(tools / "propctx_check.py"), *pctx], check=True)
 
-    print("=== [Verify 5/5] product_file_contexts /dev/ion & oplus_dnsproxyd ===")
+    print("=== [Verify 5/6] product_file_contexts /dev/ion & oplus_dnsproxyd ===")
     pfc = tree / "product/etc/selinux/product_file_contexts"
     if pfc.is_file():
         pfc_txt = pfc.read_text(encoding="utf-8", errors="ignore")
@@ -125,6 +126,71 @@ def main() -> None:
             if not ok:
                 raise SystemExit(f"FAIL: product_file_contexts missing '{req_path} {req_ctx}'")
         print("  [PASS] product_file_contexts contains /dev/ion (ion_device) & /dev/socket/oplus_dnsproxyd")
+
+    print("=== [Verify 6/6] Display RROs, /mnt/vendor/my_* symlinks, brand & prop cleanup ===")
+    if "system" in targets:
+        for name in ("my_stock", "my_product"):
+            lnk = tree / "system/mnt/vendor" / name
+            if not lnk.is_symlink():
+                raise SystemExit(f"FAIL: {lnk} is missing or not a symlink")
+            if os.readlink(lnk) != f"/{name}":
+                raise SystemExit(f"FAIL: {lnk} resolves to {os.readlink(lnk)!r}, expected '/{name}'")
+            ctx = os.getxattr(str(lnk), b"security.selinux", follow_symlinks=False).rstrip(b"\x00")
+            if ctx != b"u:object_r:mnt_vendor_file:s0":
+                raise SystemExit(f"FAIL: {lnk} selinux ctx={ctx!r}, expected mnt_vendor_file")
+        mm_lines = (tree / "system/my_manifest/build.prop").read_text(encoding="utf-8", errors="ignore").splitlines()
+        for req in (
+            "ro.product.brand=OnePlus",
+            "ro.product.manufacturer=OnePlus",
+            "ro.vendor.oplus.market.name=Xiaomi 11T Pro",
+        ):
+            if req not in mm_lines:
+                raise SystemExit(f"FAIL: my_manifest/build.prop missing {req!r}")
+        mp_lines = (tree / "system/my_product/build.prop").read_text(encoding="utf-8", errors="ignore").splitlines()
+        hole_hits = [l for l in mp_lines if l == "ro.oplus.display.screenhole.positon=513,0:567,84"]
+        if len(hole_hits) != 1:
+            raise SystemExit(f"FAIL: expected exactly 1 screenhole=513,0:567,84, got {len(hole_hits)}")
+        for bad_prefix in ("ro.oplus.resolution.high=", "ro.oplus.resolution.low=", "persist.oplus.display.vrr=1"):
+            bad = [l for l in mp_lines if l.startswith(bad_prefix)]
+            if bad:
+                raise SystemExit(f"FAIL: my_product/build.prop still has {bad!r}")
+        disp_xml = (tree / "system/my_product/etc/permissions/oplus.product.display_features.xml").read_text(encoding="utf-8", errors="ignore")
+        disp_xml_nc = re.sub(r"<!--.*?-->", "", disp_xml, flags=re.S)
+        if re.search(r'<(?:oplus-)?feature\s+name="oplus\.software\.display\.origin_roundcorner_support"', disp_xml_nc):
+            raise SystemExit("FAIL: oplus.software.display.origin_roundcorner_support is still active!")
+        ov_dir = tree / "system/my_product/overlay"
+        bad_ov = [p.name for p in ov_dir.iterdir() if "23821" in p.name or "23893" in p.name] if ov_dir.is_dir() else []
+        if bad_ov:
+            raise SystemExit(f"FAIL: stale OnePlus 13 overlays left in my_product/overlay: {bad_ov}")
+        vintf_txt = (tree / "system/system/etc/vintf/manifest.xml").read_text(encoding="utf-8", errors="ignore")
+        for bad_hal in ("vendor.oplus.hardware.commondcs", "vendor.oplus.hardware.osense.client"):
+            if bad_hal in vintf_txt:
+                raise SystemExit(f"FAIL: VINTF manifest still declares {bad_hal}")
+        print("  [PASS] system: /mnt/vendor/my_* symlinks, OnePlus brand, props, XML, overlays, VINTF clean")
+
+    if "product" in targets:
+        rro_specs = [
+            (tree / "product/overlay/ViliFrameworkOverlay/ViliFrameworkOverlay.apk", "android", ("V 84 H 27", "rounded_corner_radius")),
+            (tree / "product/overlay/ViliOplusFrameworkOverlay/ViliOplusFrameworkOverlay.apk", "oplus", ("config_oplusMainDisplaySoftRoundedCornerEnable", "false")),
+        ]
+        for apk, target_pkg, res_tokens in rro_specs:
+            if not apk.is_file():
+                raise SystemExit(f"FAIL: Missing overlay APK {apk}")
+            mtree = subprocess.check_output(["aapt2", "dump", "xmltree", str(apk), "--file", "AndroidManifest.xml"], text=True)
+            if not re.search(r'targetPackage\([^)]*\)=["\']?' + re.escape(target_pkg) + r'["\']?', mtree):
+                raise SystemExit(f"FAIL: {apk.name} targetPackage != {target_pkg}\n{mtree}")
+            if not re.search(r'isStatic\([^)]*\)=\s*(?:true|0xffffffff)', mtree):
+                raise SystemExit(f"FAIL: {apk.name} isStatic is not true\n{mtree}")
+            if not re.search(r'hasCode\([^)]*\)=\s*(?:false|0x0\b)', mtree):
+                raise SystemExit(f"FAIL: {apk.name} hasCode is not false\n{mtree}")
+            if not re.search(r'targetSdkVersion\([^)]*\)=\s*(?:\(type 0x10\)0x25|37\b)', mtree):
+                raise SystemExit(f"FAIL: {apk.name} targetSdkVersion is not 37\n{mtree}")
+            rdump = subprocess.check_output(["aapt2", "dump", "resources", str(apk)], text=True)
+            for tok in res_tokens:
+                if tok not in rdump:
+                    raise SystemExit(f"FAIL: {apk.name} resources missing {tok!r}")
+        print("  [PASS] product: ViliFrameworkOverlay & ViliOplusFrameworkOverlay verified with aapt2")
+
     print("=== ALL OFFLINE CHECKS PASSED ===")
 
 

@@ -6,6 +6,15 @@ on post-fs
     class_start early_hal
     # Bind-mount Xiaomi SM8350 audio_policy_configuration.xml over OnePlus 13 my_product XML
     mount none __AUDIO_POLICY_PATH__ /my_product/etc/audio_policy_configuration.xml bind
+    mkdir /mnt/vendor 0755 root root
+    symlink /my_product /mnt/vendor/my_product
+    symlink /my_stock /mnt/vendor/my_stock
+    symlink /my_region /mnt/vendor/my_region
+    symlink /my_heytap /mnt/vendor/my_heytap
+    symlink /my_bigball /mnt/vendor/my_bigball
+    symlink /my_carrier /mnt/vendor/my_carrier
+    symlink /my_engineering /mnt/vendor/my_engineering
+    symlink /my_manifest /mnt/vendor/my_manifest
     write /metadata/vili_port_stage post-fs
 
 on late-fs

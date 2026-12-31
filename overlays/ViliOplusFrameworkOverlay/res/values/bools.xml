@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- Disable ColorOS software rounded-corner & OnePlus 13 cutout PNG masks on Xiaomi 11T Pro (vili) -->
+    <bool name="config_oplusMainDisplaySoftRoundedCornerEnable">false</bool>
+    <bool name="config_oplusSecondaryDisplaySoftRoundedCornerEnable">false</bool>
+</resources>

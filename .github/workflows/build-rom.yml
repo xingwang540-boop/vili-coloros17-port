@@ -170,7 +170,7 @@ jobs:
           rm -rf /tmp/built_cache
 
       - name: Upload incremental partition images artifact
-        if: inputs.mode == 'incremental' && inputs.publish_release != true
+        if: inputs.mode == 'incremental' && inputs.build_super != true && inputs.publish_release != true
         run: |
           sudo chown -R "$USER:$USER" /work/out
           mkdir -p /tmp/inc_out
@@ -184,12 +184,34 @@ jobs:
           cat /tmp/inc_out/SHA256SUMS.txt
 
       - name: Publish incremental artifact
-        if: inputs.mode == 'incremental' && inputs.publish_release != true
+        if: inputs.mode == 'incremental' && inputs.build_super != true && inputs.publish_release != true
         uses: actions/upload-artifact@v4
         with:
           name: incremental-partitions
           path: /tmp/inc_out/
           retention-days: 3
+
+      - name: Publish incremental dev-test super.img prerelease
+        if: inputs.mode == 'incremental' && inputs.build_super == true && inputs.publish_release != true
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          [ -f /work/out/super.img ] || { echo "ERROR: /work/out/super.img missing!"; exit 1; }
+          sudo chown -R "$USER:$USER" /work/out
+          rm -rf /tmp/dev_super
+          mkdir -p /tmp/dev_super
+          (cd /work/out && sha256sum super.img > /tmp/dev_super/SUPER_SHA256.txt)
+          echo "source_rev=${{ github.sha }}" > /tmp/dev_super/BUILD_REVISION.txt
+          tar -C /work/out -cf - super.img | zstd -T0 -1 | split -b 1900M -d -a 2 - "/tmp/dev_super/super_test.tar.zst.part-"
+          (cd /tmp/dev_super && sha256sum super_test.tar.zst.part-* > PARTS_SHA256.txt)
+          ls -lh /tmp/dev_super
+          cat /tmp/dev_super/SUPER_SHA256.txt /tmp/dev_super/PARTS_SHA256.txt
+          gh release delete dev-test-v1 --repo "${{ github.repository }}" --yes --cleanup-tag || true
+          gh release create dev-test-v1 /tmp/dev_super/* \
+            --repo "${{ github.repository }}" --prerelease \
+            --title "[Internal Dev Test] Incremental super.img — DO NOT FLASH PUBLICLY" \
+            --notes "Internal incremental super.img test build from rev ${{ github.sha }} (targets=${{ inputs.targets }}). Do NOT flash publicly until real-device verification completes."
+          rm -rf /tmp/dev_super
 
       - name: Assemble One-Click Flash Package and publish v1.0.0 release
         if: inputs.publish_release == true

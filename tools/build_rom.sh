@@ -117,6 +117,34 @@ if want_part "system"; then
         cp -a --preserve=all "/mnt/donor_${m}/." "$TREE/system/$m/"
         echo "  folded $m -> system/$m"
     done
+    mkdir -p "$TREE/system/mnt/vendor" \
+        "$TREE/system/mnt/vendor/persist" \
+        "$TREE/system/mnt/vendor/spunvm" \
+        "$TREE/system/mnt/vendor/qmcs" \
+        "$TREE/system/mnt/vendor/oplusreserve"
+    chown 0:0 "$TREE/system/mnt/vendor" \
+        "$TREE/system/mnt/vendor/persist" \
+        "$TREE/system/mnt/vendor/spunvm" \
+        "$TREE/system/mnt/vendor/qmcs" \
+        "$TREE/system/mnt/vendor/oplusreserve"
+    chmod 755 "$TREE/system/mnt/vendor" \
+        "$TREE/system/mnt/vendor/persist" \
+        "$TREE/system/mnt/vendor/spunvm" \
+        "$TREE/system/mnt/vendor/qmcs" \
+        "$TREE/system/mnt/vendor/oplusreserve"
+    label_as "$TREE/system/mnt/vendor" mnt_vendor_file
+    label_as "$TREE/system/mnt/vendor/persist" mnt_vendor_file
+    label_as "$TREE/system/mnt/vendor/spunvm" mnt_vendor_file
+    label_as "$TREE/system/mnt/vendor/qmcs" mnt_vendor_file
+    label_as "$TREE/system/mnt/vendor/oplusreserve" oppo_reserve_file
+    for m in $MY_MOUNTS; do
+        if [ -d "$TREE/system/$m" ]; then
+            ln -sfn "/$m" "$TREE/system/mnt/vendor/$m"
+            chown -h 0:0 "$TREE/system/mnt/vendor/$m"
+            label_as "$TREE/system/mnt/vendor/$m" mnt_vendor_file
+        fi
+    done
+    echo "  + created /mnt/vendor/my_* symlinks for early SetupMountNamespaces overlayfs"
 fi
 if want_part "system_ext"; then
     cp -a --preserve=all /mnt/donor_system_ext/. "$TREE/system_ext/"
@@ -211,7 +239,7 @@ if want_part "system"; then
         fi
     done
     rm -rf "$TREE/system/my_product/del-app/"*
-    rm -f "$TREE"/system/my_product/overlay/*display*23821* "$TREE"/system/my_product/overlay/*display*23893* || true
+    rm -f "$TREE"/system/my_product/overlay/*23821* "$TREE"/system/my_product/overlay/*23893* || true
 
     GMS_XML="$TREE/system/my_product/etc/config/sys_gms_download_app_whitelist.xml"
     if [ -f "$GMS_XML" ]; then
@@ -233,7 +261,7 @@ PY
 import sys, pathlib, re
 p = pathlib.Path(sys.argv[1])
 s = p.read_text(encoding="utf-8", errors="ignore")
-for hal in ("vendor.oplus.hardware.hummingbird", "vendor.oplus.hardware.oplusSensor", "vendor.oplus.hardware.urcc"):
+for hal in ("vendor.oplus.hardware.hummingbird", "vendor.oplus.hardware.oplusSensor", "vendor.oplus.hardware.urcc", "vendor.oplus.hardware.commondcs", "vendor.oplus.hardware.osense.client"):
     pat = re.compile(r'\s*<hal\s+format="aidl">\s*<name>' + re.escape(hal) + r'</name>.*?</hal>', re.S)
     s, n = pat.subn("", s)
     if n:
@@ -303,6 +331,18 @@ if want_part "product"; then
     label_as "$TREE/product/overlay/ViliFrameworkOverlay" system_file
     label_as "$TREE/product/overlay/ViliFrameworkOverlay/ViliFrameworkOverlay.apk" system_file
 
+    mkdir -p "$TREE/product/overlay/ViliOplusFrameworkOverlay"
+    python3 "$REPO/tools/build_vili_overlay.py" \
+        "$REPO/overlays/ViliOplusFrameworkOverlay" \
+        /mnt/base_product \
+        "$ANDROID_JAR" \
+        "$TREE/product/overlay/ViliOplusFrameworkOverlay/ViliOplusFrameworkOverlay.apk"
+    chown 0:0 "$TREE/product/overlay/ViliOplusFrameworkOverlay" "$TREE/product/overlay/ViliOplusFrameworkOverlay/ViliOplusFrameworkOverlay.apk"
+    chmod 755 "$TREE/product/overlay/ViliOplusFrameworkOverlay"
+    chmod 644 "$TREE/product/overlay/ViliOplusFrameworkOverlay/ViliOplusFrameworkOverlay.apk"
+    label_as "$TREE/product/overlay/ViliOplusFrameworkOverlay" system_file
+    label_as "$TREE/product/overlay/ViliOplusFrameworkOverlay/ViliOplusFrameworkOverlay.apk" system_file
+
     AUDIO_POLICY=""
     for cand in \
         /vendor/etc/audio/sku_lahaina/audio_policy_configuration.xml \
@@ -333,14 +373,22 @@ lines = p.read_text(encoding="utf-8", errors="ignore").splitlines()
 drop = (
     "ro.product.first_api_level=", "ro.product.vendor.", "ro.product.odm.",
     "ro.product.bootimage.", "ro.product.device=", "ro.product.name=",
-    "ro.product.model=", "ro.product.manufacturer=",
+    "ro.product.model=", "ro.product.marketname=", "ro.product.manufacturer=",
+    "ro.product.brand=", "ro.product.brand.sub=",
+    "ro.vendor.oplus.market.name=", "ro.vendor.oplus.market.enname=",
 )
 out = [l for l in lines if not l.startswith(drop)]
 out += [
     "# vili ColorOS 17 port overrides",
-    "ro.product.device=vili", "ro.product.name=vili",
-    "ro.product.model=2107113SG", "ro.product.marketname=Xiaomi 11T Pro",
-    "ro.product.manufacturer=Xiaomi",
+    "ro.product.brand=OnePlus",
+    "ro.product.brand.sub=OnePlus",
+    "ro.product.manufacturer=OnePlus",
+    "ro.product.device=vili",
+    "ro.product.name=vili",
+    "ro.product.model=2107113SG",
+    "ro.product.marketname=Xiaomi 11T Pro",
+    "ro.vendor.oplus.market.name=Xiaomi 11T Pro",
+    "ro.vendor.oplus.market.enname=Xiaomi 11T Pro",
 ]
 with open(p, "r+", encoding="utf-8") as f:
     f.write("\n".join(out) + "\n"); f.truncate()
@@ -353,25 +401,39 @@ p = pathlib.Path(sys.argv[1])
 lines = p.read_text(encoding="utf-8", errors="ignore").splitlines()
 set_kv = {
     "ro.sf.lcd_density": "440",
-    "ro.oplus.display.screenhole.positon": "513,0:567,110",
-    "ro.oplus.display.screen.heteromorphism": "513,0:567,110",
+    "ro.oplus.display.screenhole.positon": "513,0:567,84",
+    "ro.oplus.display.screen.heteromorphism": "513,0:567,84",
     "persist.sys.block.fingerprint": "false",
     "ro.oplus.display.vrr": "0",
     "ro.oplus.display.ltpo": "0",
     "ro.vendor.display.adfr": "0",
+    "persist.oplus.display.vrr": "0",
+    "persist.oplus.display.vrr.adfr": "0",
+    "persist.oplus.display.vrr.pdfr": "0",
+    "persist.oplus.display.pixelworks": "0",
 }
-seen = set(); out = []
+drop_prefixes = (
+    "ro.oplus.display.vrr",
+    "ro.oplus.display.resolution.",
+    "ro.oplus.display.wm_size_resolution_switch.",
+    "ro.oplus.resolution.",
+    "ro.oplus.density.fhd_default",
+    "ro.oplus.density.qhd_default",
+    "ro.density.screenzoom.",
+    "ro.oplus.lcd.display.screen.underlightsensor.",
+    "ro.lcd.display.screen.underlightsensor.",
+    "ro.display.underscreen.lightsensor.",
+    "persist.oplus.display.vrr",
+    "persist.oplus.display.pixelworks",
+)
+out = []
 for l in lines:
     k = l.split("=", 1)[0] if "=" in l else ""
-    if k in set_kv:
-        out.append(f"{k}={set_kv[k]}"); seen.add(k)
-    elif k.startswith(("ro.oplus.display.vrr.", "ro.oplus.display.resolution.")):
+    if k in set_kv or k.startswith(drop_prefixes):
         continue
-    else:
-        out.append(l)
+    out.append(l)
 for k, v in set_kv.items():
-    if k not in seen:
-        out.append(f"{k}={v}")
+    out.append(f"{k}={v}")
 with open(p, "r+", encoding="utf-8") as f:
     f.write("\n".join(out) + "\n"); f.truncate()
 PY
@@ -379,7 +441,19 @@ PY
     python3 - "$TREE/system" <<'PY'
 import glob, re, sys
 root = sys.argv[1]
-disable_sub = ("fingerprint.optical", "fingerprint.udfps", "audio.voice_wakeup_", "speechassist.oneshot.support")
+disable_sub = (
+    "fingerprint.optical",
+    "fingerprint.udfps",
+    "audio.voice_wakeup_",
+    "speechassist.oneshot.support",
+    "oplus.software.display.origin_roundcorner_support",
+    "oplus.software.display.wcg_2.0_support",
+    "oplus.software.display.resolution_switch_support",
+    "oplus.software.app_resolution_switch",
+    "oplus.software.app_resolution_auto",
+    "oplus.software.display.adfr",
+    "oplus.software.display.screen_select",
+)
 for fpath in glob.glob(root + "/my_*/etc/**/*.xml", recursive=True):
     try:
         s = open(fpath, encoding="utf-8").read()
@@ -389,10 +463,12 @@ for fpath in glob.glob(root + "/my_*/etc/**/*.xml", recursive=True):
         continue
     def repl(m):
         nm = m.group(1)
+        if nm is None:
+            return m.group(0)
         if any(sub in nm for sub in disable_sub):
             return f"<!-- vili-port off: {nm} -->"
         return m.group(0)
-    t = re.sub(r'<(?:oplus-)?feature\s+name="([^"]+)"[^>]*/?>', repl, s)
+    t = re.sub(r'<!--.*?-->|<(?:oplus-)?feature\s+name="([^"]+)"[^>]*/?>', repl, s, flags=re.S)
     if t != s:
         with open(fpath, "r+", encoding="utf-8") as h:
             h.write(t); h.truncate()

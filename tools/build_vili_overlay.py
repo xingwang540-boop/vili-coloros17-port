@@ -7,7 +7,7 @@ from pathlib import Path
 
 
 def build_apk(overlay_dir: Path, android_jar: Path, out_apk: Path) -> None:
-    tmp_dir = Path("/tmp/vili_rro_build")
+    tmp_dir = Path("/tmp") / f"vili_rro_{out_apk.stem}"
     if tmp_dir.exists():
         shutil.rmtree(tmp_dir)
     tmp_dir.mkdir(parents=True)
@@ -28,6 +28,10 @@ def build_apk(overlay_dir: Path, android_jar: Path, out_apk: Path) -> None:
             str(android_jar),
             "--manifest",
             str(overlay_dir / "AndroidManifest.xml"),
+            "--min-sdk-version",
+            "35",
+            "--target-sdk-version",
+            "37",
             "--auto-add-overlay",
             str(res_zip),
         ],
