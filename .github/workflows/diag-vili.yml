@@ -35,7 +35,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          mkdir -p /work/built /work/base /tmp/dl_built /tmp/dl_base /tmp/audit
+          sudo mkdir -p /work/built /work/base
+          sudo chown -R "$USER:$USER" /work
+          mkdir -p /tmp/dl_built /tmp/dl_base /tmp/audit
           gh release download built-baseline-v1 --repo "${{ github.repository }}" --dir /tmp/dl_built
           cat /tmp/dl_built/built_baseline.tar.zst.part-* | tar --zstd -xf - -C /work/built
           rm -rf /tmp/dl_built
