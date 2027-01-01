@@ -257,7 +257,16 @@ def main() -> None:
         pbp_lines = (tree / "product/etc/build.prop").read_text(encoding="utf-8", errors="ignore").splitlines()
         if "ro.logd.size=8M" not in pbp_lines:
             raise SystemExit("FAIL: product/etc/build.prop missing ro.logd.size=8M")
-        print("  [PASS] product: ViliFrameworkOverlay, ViliOplusFrameworkOverlay, zz_vili_port.rc & ro.logd.size=8M verified")
+        bad_traced_port = [
+            l for l in pbp_lines
+            if l.startswith("traced.relay_producer_port=") and l.split("=", 1)[1].strip()
+        ]
+        if bad_traced_port:
+            raise SystemExit(
+                f"FAIL: product/etc/build.prop still sets {bad_traced_port!r} "
+                "(vili kernel lacks CONFIG_VSOCKETS; traced cannot listen on vsock)"
+            )
+        print("  [PASS] product: ViliFrameworkOverlay, ViliOplusFrameworkOverlay, zz_vili_port.rc, ro.logd.size=8M & traced vsock relay disabled verified")
 
     print("=== ALL OFFLINE CHECKS PASSED ===")
 

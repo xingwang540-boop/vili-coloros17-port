@@ -595,6 +595,8 @@ drop_prefixes = (
     "ro.logd.size.crash=",
     "ro.logd.size.events=",
     "persist.logd.audit.rate=",
+    # vili kernel 5.4 has CONFIG_VSOCKETS=n; traced fails with EAFNOSUPPORT on vsock relay endpoint.
+    "traced.relay_producer_port=",
 )
 lines = [l for l in lines if not l.startswith(drop_prefixes)]
 lines += [
