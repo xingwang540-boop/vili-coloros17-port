@@ -14,6 +14,15 @@
    Unconditionally bypasses OplusSignalSmooth.fixSignalStrength(), which otherwise runs every 10s
    and resets mOEMLevel_0/1 to 0 on Xiaomi vili (SM8350).
 
+3. OplusRadioAidl.registerForOplusRadioServiceCallback()V:
+     +000: const-string v0, ... (1a 00) -> return-void (0e 00)
+   Prevents uncaught SecurityException when querying absent vendor.oplus.hardware.radio.IRadioStable
+   from crashing OplusTelephonyFactoryImpl.<init>() with InvocationTargetException.
+
+4. OplusRadioAidl.initOplusRadio()V:
+     +000: const-string v0, ... (1a 00, before monitor-enter) -> return-void (0e 00)
+   Skips dead lookup of absent vendor.oplus.hardware.radio.IRadioStable/OplusRadio* service.
+
 Writes in-place preserving inode/owner/mode/security.selinux xattrs and 4-byte
 aligns uncompressed dex entries.
 """
@@ -34,6 +43,13 @@ NAME_SST = "onSignalStrengthResultExt"
 PROTO_SST = "(Landroid/os/AsyncResult;Landroid/telephony/SignalStrength;)Z"
 OLD_SMOOTH_BRANCH = bytes.fromhex("38001100")  # +0x50 (byte 0xa0): if-eqz v0, +0x11 -> +0x61
 NEW_SMOOTH_GOTO = bytes.fromhex("28110000")    # +0x50 (byte 0xa0): goto +0x11 -> +0x61; nop
+
+CLS_RADIO_AIDL = "Lcom/oplus/internal/telephony/OplusRadioAidl;"
+NAME_REG_CB = "registerForOplusRadioServiceCallback"
+NAME_INIT_RADIO = "initOplusRadio"
+PROTO_VOID = "()V"
+OLD_CONST_STRING = bytes.fromhex("1a00")
+NEW_RETURN_VOID = bytes.fromhex("0e00")
 
 
 def _patch_std(jar: Path, check_only: bool) -> bool:
@@ -101,6 +117,41 @@ def _patch_smooth_bypass(jar: Path, check_only: bool) -> bool:
     return True
 
 
+def _patch_void_stub(jar: Path, cls: str, name: str, check_only: bool) -> bool:
+    found = list(dm.hits(str(jar), cls, name, PROTO_VOID))
+    if len(found) != 1:
+        raise SystemExit(f"ERROR: {cls}.{name}{PROTO_VOID}: expected 1 match, found {len(found)}")
+    dex_name, d, off, size, _ = found[0]
+    code = d[off : off + size]
+    if size < 2:
+        raise SystemExit(f"ERROR: {name} too small ({size} bytes)")
+    prologue = code[0:2]
+    if prologue == NEW_RETURN_VOID:
+        print(f"  {name}: already patched ({dex_name})")
+        return True
+    if prologue != OLD_CONST_STRING:
+        raise SystemExit(
+            f"ERROR: unexpected prologue in {name} ({dex_name}): {prologue.hex()} (expected {OLD_CONST_STRING.hex()})"
+        )
+    if check_only:
+        print(f"  {name}: NOT patched ({dex_name})")
+        return False
+    b = bytearray(d)
+    b[off : off + 2] = NEW_RETURN_VOID
+    dm.fix_header(b)
+    dm.rewrite(str(jar), {dex_name: bytes(b)})
+    print(f"  {name}: patched const-string -> return-void ({dex_name})")
+    return True
+
+
+def _patch_radio_aidl_cb(jar: Path, check_only: bool) -> bool:
+    return _patch_void_stub(jar, CLS_RADIO_AIDL, NAME_REG_CB, check_only)
+
+
+def _patch_radio_aidl_init(jar: Path, check_only: bool) -> bool:
+    return _patch_void_stub(jar, CLS_RADIO_AIDL, NAME_INIT_RADIO, check_only)
+
+
 def main() -> None:
     args = sys.argv[1:]
     check_only = False
@@ -113,7 +164,9 @@ def main() -> None:
     jar = Path(args[0])
     ok1 = _patch_std(jar, check_only)
     ok2 = _patch_smooth_bypass(jar, check_only)
-    if not (ok1 and ok2):
+    ok3 = _patch_radio_aidl_cb(jar, check_only)
+    ok4 = _patch_radio_aidl_init(jar, check_only)
+    if not (ok1 and ok2 and ok3 and ok4):
         raise SystemExit(1)
     print("patch_oplus_telephony: PASS")
 

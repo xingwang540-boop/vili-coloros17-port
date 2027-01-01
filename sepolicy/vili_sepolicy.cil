@@ -89,3 +89,25 @@
 (allow vendor_sensors_qti device (chr_file (read write open ioctl getattr)))
 (allow vendor_sensors_qti ion_device (chr_file (read write open ioctl getattr map)))
 (allow system_suspend vendor_default_prop (file (read open getattr map)))
+
+; Allow init to read /mnt/vendor/my_* symlinks during early mount setup
+(allow init mnt_vendor_file (lnk_file (read)))
+
+; Silence high-volume AVC spam for absent OnePlus HALs and harmless vendor/app probes
+; (dontaudit keeps access DENIED while stopping ~61k auditd/logd floods per 37 min)
+(dontaudit vendor_hal_perf_default hal_graphics_composer_default (dir (search)))
+(dontaudit system_server default_android_service (service_manager (find)))
+(dontaudit system_server default_android_hwservice (hwservice_manager (find)))
+(dontaudit surfaceflinger default_android_service (service_manager (find)))
+(dontaudit cameraserver default_android_service (service_manager (find)))
+(dontaudit system_app default_android_service (service_manager (find)))
+(dontaudit system_app default_android_hwservice (hwservice_manager (find)))
+(dontaudit priv_app default_android_service (service_manager (find)))
+(dontaudit platform_app default_android_service (service_manager (find)))
+(dontaudit stats default_android_service (service_manager (find)))
+(dontaudit criticallog default_android_service (service_manager (find)))
+(dontaudit platform_app sysfs_net (dir (search)))
+(dontaudit oplus_backuprestore_app vendor_dpmtcm_socket (sock_file (write)))
+(dontaudit oplus_phonemanager_app vendor_dpmtcm_socket (sock_file (write)))
+(dontaudit platform_app_36 vendor_dpmtcm_socket (sock_file (write)))
+(dontaudit mi_thermald property_socket (sock_file (write)))

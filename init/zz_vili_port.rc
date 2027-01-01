@@ -44,3 +44,17 @@ on boot
 
 on property:sys.boot_completed=1
     write /metadata/vili_port_stage boot_completed
+
+# Fix wired USB ADB on Xiaomi vili (sys.usb.configfs=2 Gadget HAL):
+# ColorOS init.usb.configfs.rc only starts adbd for `sys.usb.config=adb` when configfs=2.
+on property:sys.usb.config=mtp,adb && property:sys.usb.configfs=2
+    start adbd
+
+on property:sys.usb.config=ptp,adb && property:sys.usb.configfs=2
+    start adbd
+
+on property:sys.usb.config=rndis,adb && property:sys.usb.configfs=2
+    start adbd
+
+on property:sys.usb.config=midi,adb && property:sys.usb.configfs=2
+    start adbd

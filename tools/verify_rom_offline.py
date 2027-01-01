@@ -58,6 +58,7 @@ def check_no_stale_preopt(tree: Path, targets: list[str]) -> None:
         for rel in [
             "system_ext/lib64/libupdateprof.qti.so.fsv_meta",
             "system_ext/lib64/libtrigger-handler.so.fsv_meta",
+            "system_ext/lib64/libcsextimpl.so.fsv_meta",
             "system_ext/framework/oplus-telephony-common.jar.fsv_meta",
         ]:
             p = tree / rel
@@ -115,6 +116,7 @@ def main() -> None:
         ], check=True)
         subprocess.run(["python3", str(tools / "patch_oplus_perf_waits.py"), "--check", "--min-patched", "0", str(tree / "system_ext")], check=True)
         subprocess.run(["python3", str(tools / "patch_oplus_telephony.py"), "--check", str(tree / "system_ext/framework/oplus-telephony-common.jar")], check=True)
+        subprocess.run(["python3", str(tools / "patch_camera_ext_waits.py"), "--check", str(tree / "system_ext/lib64/libcsextimpl.so")], check=True)
 
     print("=== [Verify 4/6] property_contexts conflict check ===")
     pctx = [
@@ -246,6 +248,7 @@ def main() -> None:
         for req_zz in (
             "setprop vendor.fingerprint.aidl.support 0",
             "setprop persist.vendor.sensors.allow_non_default_discovery true",
+            "on property:sys.usb.config=mtp,adb && property:sys.usb.configfs=2",
         ):
             if req_zz not in zz_lines:
                 raise SystemExit(f"FAIL: product/etc/init/zz_vili_port.rc missing {req_zz!r}")

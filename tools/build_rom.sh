@@ -379,6 +379,12 @@ if want_part "system_ext"; then
 
     python3 "$REPO/tools/patch_oplus_telephony.py" "$TREE/system_ext/framework/oplus-telephony-common.jar"
     rm -f "$TREE/system_ext/framework/oat/"*/oplus-telephony-common.* "$TREE/system_ext/framework/oplus-telephony-common.jar.fsv_meta"
+
+    CS_EXT="$TREE/system_ext/lib64/libcsextimpl.so"
+    if [ -f "$CS_EXT" ]; then
+        python3 "$REPO/tools/patch_camera_ext_waits.py" "$CS_EXT"
+        rm -f "${CS_EXT}.fsv_meta"
+    fi
 fi
 
 echo "=== [5/10] Build & install ViliFrameworkOverlay.apk + zz_vili_port.rc ==="
