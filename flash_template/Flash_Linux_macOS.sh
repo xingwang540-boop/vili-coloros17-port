@@ -3,7 +3,25 @@ set -euo pipefail
 
 DIR="$(cd "$(dirname "$0")" && pwd)"
 IMG="$DIR/images"
-WIPE="${1:-clean}"
+usage() {
+    echo "Usage: $0 keep | clean [--confirm-wipe]" >&2
+    exit 2
+}
+
+case "${1:-}" in
+    keep) [ "$#" -eq 1 ] || usage ;;
+    clean)
+        if [ "$#" -eq 2 ] && [ "$2" = "--confirm-wipe" ]; then
+            echo "Clean install confirmed. All user data will be erased."
+        elif [ "$#" -eq 1 ] && [ -t 0 ]; then
+            printf 'WARNING: Clean install erases userdata and metadata. Type ERASE to continue: ' >&2
+            IFS= read -r answer && [ "$answer" = ERASE ] || { echo "Cancelled." >&2; exit 2; }
+        else
+            usage
+        fi
+        ;;
+    *) usage ;;
+esac
 
 command -v fastboot >/dev/null || { echo "ERROR: fastboot not found in PATH"; exit 1; }
 for f in vbmeta.img vbmeta_system.img dtbo.img boot.img vendor_boot.img super.img; do
@@ -25,7 +43,7 @@ fastboot flash dtbo_a "$IMG/dtbo.img"
 fastboot flash boot_a "$IMG/boot.img"
 fastboot flash vendor_boot_a "$IMG/vendor_boot.img"
 fastboot flash super "$IMG/super.img"
-if [ "$WIPE" != "keep" ]; then
+if [ "$1" = clean ]; then
     fastboot erase userdata
     fastboot format:ext4 metadata || fastboot erase metadata
 fi
