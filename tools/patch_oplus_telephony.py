@@ -15,12 +15,12 @@
    and resets mOEMLevel_0/1 to 0 on Xiaomi vili (SM8350).
 
 3. OplusRadioAidl.registerForOplusRadioServiceCallback()V:
-     +000: const-string v0, ... (1a 00) -> return-void (0e 00)
+     +000: const-string v0, string@XXXX (1a 00 XX XX) -> return-void; nop (0e 00 00 00)
    Prevents uncaught SecurityException when querying absent vendor.oplus.hardware.radio.IRadioStable
    from crashing OplusTelephonyFactoryImpl.<init>() with InvocationTargetException.
 
 4. OplusRadioAidl.initOplusRadio()V:
-     +000: const-string v0, ... (1a 00, before monitor-enter) -> return-void (0e 00)
+     +000: const-string v0, string@XXXX (before monitor-enter) -> return-void; nop
    Skips dead lookup of absent vendor.oplus.hardware.radio.IRadioStable/OplusRadio* service.
 
 Writes in-place preserving inode/owner/mode/security.selinux xattrs and 4-byte
@@ -49,7 +49,12 @@ NAME_REG_CB = "registerForOplusRadioServiceCallback"
 NAME_INIT_RADIO = "initOplusRadio"
 PROTO_VOID = "()V"
 OLD_CONST_STRING = bytes.fromhex("1a00")
-NEW_RETURN_VOID = bytes.fromhex("0e00")
+NEW_RETURN_VOID_NOP = bytes.fromhex("0e000000")
+# Fix 4 overwrote only the first code unit, leaving the string index as bytecode.
+LEGACY_VOID_STUBS = {
+    NAME_REG_CB: bytes.fromhex("0e005d7b"),
+    NAME_INIT_RADIO: bytes.fromhex("0e00b44c"),
+}
 
 
 def _patch_std(jar: Path, check_only: bool) -> bool:
@@ -123,24 +128,23 @@ def _patch_void_stub(jar: Path, cls: str, name: str, check_only: bool) -> bool:
         raise SystemExit(f"ERROR: {cls}.{name}{PROTO_VOID}: expected 1 match, found {len(found)}")
     dex_name, d, off, size, _ = found[0]
     code = d[off : off + size]
-    if size < 2:
+    if size < len(NEW_RETURN_VOID_NOP):
         raise SystemExit(f"ERROR: {name} too small ({size} bytes)")
-    prologue = code[0:2]
-    if prologue == NEW_RETURN_VOID:
+    prologue = code[:len(NEW_RETURN_VOID_NOP)]
+    if prologue == NEW_RETURN_VOID_NOP:
         print(f"  {name}: already patched ({dex_name})")
         return True
-    if prologue != OLD_CONST_STRING:
-        raise SystemExit(
-            f"ERROR: unexpected prologue in {name} ({dex_name}): {prologue.hex()} (expected {OLD_CONST_STRING.hex()})"
-        )
+    legacy_stub = prologue == LEGACY_VOID_STUBS[name]
+    if not legacy_stub and not prologue.startswith(OLD_CONST_STRING):
+        raise SystemExit(f"ERROR: unexpected prologue in {name} ({dex_name}): {prologue.hex()}")
     if check_only:
-        print(f"  {name}: NOT patched ({dex_name})")
+        print(f"  {name}: {'legacy stub leaves a string index' if legacy_stub else 'NOT patched'} ({dex_name})")
         return False
     b = bytearray(d)
-    b[off : off + 2] = NEW_RETURN_VOID
+    b[off : off + len(NEW_RETURN_VOID_NOP)] = NEW_RETURN_VOID_NOP
     dm.fix_header(b)
     dm.rewrite(str(jar), {dex_name: bytes(b)})
-    print(f"  {name}: patched const-string -> return-void ({dex_name})")
+    print(f"  {name}: patched full prologue -> return-void; nop ({dex_name})")
     return True
 
 
