@@ -8,6 +8,7 @@ Checks:
    libupdateprof.qti.so, libtrigger-handler.so with --check.
 4. Verifies property_contexts has 0 conflicts across all 5 partitions.
 """
+import hashlib
 import os
 import re
 import subprocess
@@ -74,6 +75,35 @@ def check_no_stale_preopt(tree: Path, targets: list[str]) -> None:
             print(f"  STALE preopt/fsv_meta: {s}")
         raise SystemExit("FAIL: Stale preopt/fsv_meta files found!")
     print("  [PASS] Zero stale preopt/fsv_meta files for patched targets")
+
+
+def check_cne_boot(tree: Path, repo: Path, rc: str) -> None:
+    script = tree / "product/etc/vili_cne_network.sh"
+    source = (repo / "init/vili_cne_network.sh").read_bytes()
+    if script.is_symlink() or script.read_bytes() != source or b"\r" in source:
+        raise SystemExit("FAIL: CNE boot script mismatch or CRLF")
+    st = script.stat()
+    label = os.getxattr(script, "security.selinux").rstrip(b"\0")
+    if (st.st_uid, st.st_gid, st.st_mode & 0o7777, label) != (0, 0, 0o644, b"u:object_r:system_file:s0"):
+        raise SystemExit("FAIL: CNE boot script ownership, mode or SELinux label")
+    hook = "exec_background u:r:shell:s0 shell shell -- /system/bin/sh /product/etc/vili_cne_network.sh --apply"
+    section, hooks = "", []
+    for line in rc.splitlines():
+        line = line.strip()
+        if line.startswith(("on ", "service ")):
+            section = line
+        if line and not line.startswith("#") and "vili_cne_network.sh" in line:
+            hooks.append((section, line))
+    if hooks != [("on property:sys.boot_completed=1", hook)]:
+        raise SystemExit("FAIL: missing, duplicate or misplaced CNE boot hook")
+    # Also validate reused vendor.img when only product is rebuilt.
+    apks = re.findall(r"^([0-9a-f]{64})  /(vendor/app/\w+/\w+\.apk)$", source.decode(), re.M)
+    if len(set(path for _, path in apks)) != 3:
+        raise SystemExit("FAIL: expected three pinned CNE shared UID packages")
+    for digest, path in apks:
+        if hashlib.sha256((tree / path).read_bytes()).hexdigest() != digest:
+            raise SystemExit(f"FAIL: CNE shared UID APK mismatch: {path}")
+    print("  [PASS] CNE boot hook, script and vendor APKs")
 
 
 def main() -> None:
@@ -147,6 +177,8 @@ def main() -> None:
 
     print("=== [Verify 6/6] Display RROs, /mnt/vendor/my_* symlinks, brand & prop cleanup ===")
     if "system" in targets:
+        subprocess.run([sys.executable, str(tools / "patch_vili_system.py"), "--check",
+                        str(tree / "system/system")], check=True)
         for name in ("my_stock", "my_product"):
             lnk = tree / "system/mnt/vendor" / name
             if not lnk.is_symlink():
@@ -244,7 +276,9 @@ def main() -> None:
                 if tok not in rdump:
                     raise SystemExit(f"FAIL: {apk.name} resources missing {tok!r}")
         zz_rc = tree / "product/etc/init/zz_vili_port.rc"
-        zz_lines = [l.strip() for l in zz_rc.read_text(encoding="utf-8", errors="ignore").splitlines()]
+        zz_text = zz_rc.read_text(encoding="utf-8")
+        check_cne_boot(tree, repo, zz_text)
+        zz_lines = [l.strip() for l in zz_text.splitlines()]
         for req_zz in (
             "setprop vendor.fingerprint.aidl.support 0",
             "setprop persist.vendor.sensors.allow_non_default_discovery true",

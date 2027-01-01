@@ -44,6 +44,8 @@ on boot
 
 on property:sys.boot_completed=1
     write /metadata/vili_port_stage boot_completed
+    # BUG-13/11: fall back to a checked UID only if the vendor app lacks the grant.
+    exec_background u:r:shell:s0 shell shell -- /system/bin/sh /product/etc/vili_cne_network.sh --apply
 
 # Fix wired USB ADB on Xiaomi vili (sys.usb.configfs=2 Gadget HAL):
 # ColorOS init.usb.configfs.rc only starts adbd for `sys.usb.config=adb` when configfs=2.

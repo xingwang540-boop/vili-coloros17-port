@@ -431,10 +431,15 @@ if want_part "product"; then
     chown 0:0 "$TREE/product/etc/init/zz_vili_port.rc"
     chmod 644 "$TREE/product/etc/init/zz_vili_port.rc"
     label_as "$TREE/product/etc/init/zz_vili_port.rc" system_file
+
+    # BUG-11: keep the signed vendor APK and its JNI dependencies in place.
+    install -o 0 -g 0 -m 0644 "$REPO/init/vili_cne_network.sh" "$TREE/product/etc/vili_cne_network.sh"
+    label_as "$TREE/product/etc/vili_cne_network.sh" system_file
 fi
 
 echo "=== [6/10] Patch build.prop identity, centered cutout, 120Hz, and feature XMLs ==="
 if want_part "system"; then
+    python3 "$REPO/tools/patch_vili_system.py" "$TREE/system/system"
     MMBP="$TREE/system/my_manifest/build.prop"
     python3 - "$MMBP" <<'PY'
 import sys, pathlib
