@@ -1,6 +1,6 @@
 # HANDOFF.md — Xiaomi 11T Pro (`vili`) ColorOS 17 Port
 
-> 最後更新：2027-01-02（實機 Fix 4 `6af17ef`；Fix 5 `e4d2d9f` CI Run `53168919810` 建置中；已定位 Perfetto `traced` 重啟循環真因並完成 Fix 6 候選修復與實機驗證；Issue E 移出 Fix 5）
+> 最後更新：2027-01-02（實機 Fix 4 `6af17ef`；Fix 5 CI Run `53168919810` 已成功並更新 `dev-test-v1`（`source_rev=e4d2d9f`）；已完成 Perfetto `traced` 真因定位與 Fix 6 候選修復 `b1fc7c4`，實機 runtime 驗證 PASS；Issue E 移出 Fix 5）
 
 ## 1. 當前進度與實機狀態
 
@@ -48,7 +48,7 @@
 ## 3. Fix 5 / Fix 6 修復與下一步
 
 1. Fix 5 首項修復已提交 `e4d2d9f`：`tools/patch_oplus_telephony.py` 將兩個 4-byte `const-string` 完整覆寫為 `return-void; nop`，既有 Fix 4 半寫入副本可原地遷移，`--check` 會先拒絕舊版；`tools/build_rom.sh` 已清除該 JAR 對應 preopt 和 `.fsv_meta`。`py_compile`、實機 JAR 副本 `--check`、還原 donor 指令、重複套用、ZIP 完整性、精準 byte 範圍、LF 檢查及實機 `dex2oat64 --compiler-filter=verify --abort-on-hard-verifier-error` 對照（Fix 4 狀態 1、候選狀態 0）均 PASS。
-2. Fix 5 CI 增量建置已觸發：Run `53168919810`（`mode=incremental`、`targets=system,system_ext,product`、`build_super=true`、`publish_release=false`），更新本檔時仍在 `Build & verify ROM` 步驟。
+2. Fix 5 CI 增量建置已完成：Run `53168919810`（`mode=incremental`、`targets=system,system_ext,product`、`build_super=true`、`publish_release=false`）結論 **success**（21m18s）。`dev-test-v1` 已更新為 `source_rev=e4d2d9f76bfc54b32965c4792680db5236bace3b`，`super.img` SHA-256 `7b2949884786a918e596490e34d994f522847b2a3b9de56885cf48fa1800d2b2`，parts 共 4 個（`super_test.tar.zst.part-00..03`）。本機尚未下載合併與刷機。
 3. Fix 6 候選修復（Perfetto）：已修改 `tools/build_rom.sh`（product `build.prop` 過濾 `traced.relay_producer_port=`）與 `tools/verify_rom_offline.py`（product 檢查拒絕非空值）。已通過 `py_compile`、`bash -n`、模擬過濾與 LF 檢查；實機以 runtime `setprop` 驗證 `traced` running 與 `perfetto --query` 正常，尚未建置上機。
 4. 下一步：待 Fix 5 CI 完成後下載並驗證 `dev-test-v1` 的 `super.img`（`BUILD_REVISION.txt` + parts/super SHA-256 + sparse magic `0xed26ff3a`）；經用戶確認後入 FASTBOOT 髒刷，實測 5G NSA／LTE 訊號格及 telephony 初始化。其後以相同增量參數建置 Fix 6（含 Perfetto 修復）並回歸 `init.svc.traced=running`、`perfetto --query`，再按優先級處理剩餘問題。
 5. 全數實機 PASS 後刷新 `built-baseline-v1` 再發布正式 `v1.0.0`。
