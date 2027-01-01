@@ -206,7 +206,9 @@ def main() -> None:
         for bad_hal in ("vendor.oplus.hardware.commondcs", "vendor.oplus.hardware.osense.client"):
             if bad_hal in vintf_txt:
                 raise SystemExit(f"FAIL: VINTF manifest still declares {bad_hal}")
-        print("  [PASS] system: /mnt/vendor/my_* symlinks, OnePlus brand, props, XML, init.rc order, overlays, VINTF clean")
+        if not (tree / "system/my_stock/priv-app/KeKeMarket").is_dir():
+            raise SystemExit("FAIL: system/my_stock/priv-app/KeKeMarket is missing (required for OPPO App Store direct install)")
+        print("  [PASS] system: /mnt/vendor/my_* symlinks, OnePlus brand, props, XML, init.rc order, overlays, VINTF, KeKeMarket clean")
 
     if "system_ext" in targets:
         loc_rc = tree / "system_ext/etc/init/loc_sys_service.rc"
@@ -249,7 +251,10 @@ def main() -> None:
                 raise SystemExit(f"FAIL: product/etc/init/zz_vili_port.rc missing {req_zz!r}")
         if any(l.startswith("class_start early_hal") for l in zz_lines):
             raise SystemExit("FAIL: product/etc/init/zz_vili_port.rc still has active class_start early_hal!")
-        print("  [PASS] product: ViliFrameworkOverlay, ViliOplusFrameworkOverlay & zz_vili_port.rc verified")
+        pbp_lines = (tree / "product/etc/build.prop").read_text(encoding="utf-8", errors="ignore").splitlines()
+        if "ro.logd.size=8M" not in pbp_lines:
+            raise SystemExit("FAIL: product/etc/build.prop missing ro.logd.size=8M")
+        print("  [PASS] product: ViliFrameworkOverlay, ViliOplusFrameworkOverlay, zz_vili_port.rc & ro.logd.size=8M verified")
 
     print("=== ALL OFFLINE CHECKS PASSED ===")
 

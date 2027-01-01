@@ -6,7 +6,8 @@
 2. OplusBatteryServiceFeature.getPsyBatteryNotify()I:
    Return 0 instead of -1 when OPPO charger HAL is absent (prevents false "电压异常" alert on Xiaomi 120W).
 3. FingerprintServiceProviderExtImpl.getEnrollmentTotalTimes(I)I:
-   Return 20 (standard Goodix/FPC side capacitive touch count) instead of calling OPPO private cmd 1010.
+   Return -1 so ColorOS FingerprintEnrollProcessor auto-calibrates mEnrollmentSteps = remaining + 1 on touch #1
+   (fixes Xiaomi fpc1541 side sensor whose enrollment count exceeds 20 steps).
 4. OplusSideFingerprint.sendFingerprintCmdWithMonitor(ILjava/util/ArrayList;)I:
    Return 0 immediately instead of calling absent OPPO vendor HIDL@2.1 extension (prevents -1 / log spam on Xiaomi mfp-daemon).
 
@@ -75,7 +76,8 @@ def patch_battnotify_in_jar(jar: Path, check_only: bool) -> bool:
 def patch_fpenroll_in_jar(jar: Path, check_only: bool) -> bool:
     cls = "Lcom/android/server/biometrics/sensors/fingerprint/aidl/FingerprintServiceProviderExtImpl;"
     name, proto = "getEnrollmentTotalTimes", "(I)I"
-    new = bytes.fromhex("130014000f0000000000")  # const/16 v0, 20; return v0; nop; nop
+    new = bytes.fromhex("12f00f00000000000000")  # const/4 v0, -1; return v0; nop; nop; nop
+    old_v1 = bytes.fromhex("130014000f0000000000")  # previous Fix 1/2 hardcoded 20
     found = list(dm.hits(str(jar), cls, name, proto))
     if len(found) != 1:
         raise ValueError(f"{cls}.{name}: expected 1 match, found {len(found)}")
@@ -87,13 +89,13 @@ def patch_fpenroll_in_jar(jar: Path, check_only: bool) -> bool:
     if check_only:
         print(f"  getEnrollmentTotalTimes: NOT patched ({n})")
         return False
-    if not (code[0] == 0x1A and code[4] == 0x1B):
+    if not ((code[0] == 0x1A and code[4] == 0x1B) or code.startswith(old_v1)):
         raise ValueError(f"getEnrollmentTotalTimes: unexpected prologue {code[:12].hex()}")
     b = bytearray(d)
     b[off : off + len(new)] = new
     dm.fix_header(b)
     dm.rewrite(str(jar), {n: bytes(b)})
-    print(f"  getEnrollmentTotalTimes: patched -> 20 ({n})")
+    print(f"  getEnrollmentTotalTimes: patched -> -1 (auto-calibrate) ({n})")
     return True
 
 

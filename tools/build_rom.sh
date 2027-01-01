@@ -216,7 +216,6 @@ if want_part "system"; then
         "$TREE/system/my_stock/priv-app/DCS" \
         "$TREE/system/my_stock/app/OplusPhoneActivation" \
         "$TREE/system/my_stock/app/RomUpdate" \
-        "$TREE/system/my_stock/priv-app/KeKeMarket" \
         "$TREE/system/my_stock/app/KeKePay" \
         "$TREE/system/my_stock/priv-app/KeKeUserCenter" \
         "$TREE/system/my_stock/app/Instant" \
@@ -580,8 +579,30 @@ if want_part "product"; then
 import sys, pathlib
 p = pathlib.Path(sys.argv[1])
 lines = p.read_text(encoding="utf-8", errors="ignore").splitlines()
-lines = [l for l in lines if not l.startswith(("persist.sys.usb.config=", "persist.service.adb.enable=", "persist.sys.adb.enable="))]
-lines += ["# vili ColorOS 17 port defaults", "persist.sys.usb.config=mtp,adb", "persist.service.adb.enable=1", "persist.sys.adb.enable=1"]
+drop_prefixes = (
+    "persist.sys.usb.config=",
+    "persist.service.adb.enable=",
+    "persist.sys.adb.enable=",
+    "ro.logd.size=",
+    "ro.logd.size.main=",
+    "ro.logd.size.system=",
+    "ro.logd.size.crash=",
+    "ro.logd.size.events=",
+    "persist.logd.audit.rate=",
+)
+lines = [l for l in lines if not l.startswith(drop_prefixes)]
+lines += [
+    "# vili ColorOS 17 port defaults",
+    "persist.sys.usb.config=mtp,adb",
+    "persist.service.adb.enable=1",
+    "persist.sys.adb.enable=1",
+    "ro.logd.size=8M",
+    "ro.logd.size.main=8M",
+    "ro.logd.size.system=4M",
+    "ro.logd.size.crash=4M",
+    "ro.logd.size.events=2M",
+    "persist.logd.audit.rate=0",
+]
 with open(p, "r+", encoding="utf-8") as f:
     f.write("\n".join(lines) + "\n"); f.truncate()
 PY

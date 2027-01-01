@@ -33,6 +33,7 @@ on post-fs-data
     setprop persist.vendor.sensors.allow_non_default_discovery true
     setprop persist.vendor.sensors.on_change_sample_period true
     setprop persist.vendor.sensors.sync_request true
+    setprop persist.vendor.sensors.enable.mag_filter true
 
 on boot
     write /metadata/vili_port_stage boot
