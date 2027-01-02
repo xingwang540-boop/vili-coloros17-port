@@ -1,7 +1,17 @@
 # CHECKLIST.md — Xiaomi 11T Pro (`vili`) ColorOS 17 日用度實機評估報告
 
-> 評估時間：2027-01-02 01:56 HKT（已加入用戶實機手測回饋與即時只讀日誌定位）｜ 實機版本：**Fix 5 (`e4d2d9f`, CI Run `53168919810`)** ｜ 機型：`vili` (`2107113SG`, `c543703f`)
-> 內核：`5.10.302-qgki`（SukiSU Nova 5.4.302-qgki）｜ Root：`uid=0(root)` (`u:r:ksu:s0`) ｜ SELinux：`Enforcing` ｜ 檢測時長：開機 9 分鐘（只讀體檢，未改碼／未重啟／未刷機）
+> 評估更新：2027-01-02 17:45 HKT（整合 Fix 6 實機複檢與 Fix 8 程式碼修復；Fix 8 尚待 CI 建置與髒刷驗收）｜ 實機目前版本：**Fix 6 (`82e3fd5`)** ｜ 機型：`vili` (`2107113SG`, `c543703f`)
+> **【硬件特殊情況】** 用戶已物理拆除 **NFC** 及 **閃光燈／手電筒（Flashlight / Torch）** 硬件，相關報錯一律標註為 `⏭️ 硬件已拆除，排除`，不納入待修清單。
+> 內核：`5.10.302-qgki`（SukiSU Nova 5.4.302-qgki）｜ Root：`uid=0(root)` (`u:r:ksu:s0`) ｜ SELinux：`Enforcing`
+
+> **Fix 6 / Fix 8 狀態重點更正**：
+> - `BUG-14`（4K/HDR 硬解，`debug.stagefright.ccodec=4`）：Fix 6 已實機驗證 13 個 `c2.qti.*` 於 `rank: 256` 註冊（待實拍 4K 視頻確認）。
+> - `BUG-15`（AOD Doze 亮度 `0.062992126`）：Fix 6 已套用配置（待目視回歸）。
+> - `BUG-11/13`（CNE `.qtidataservices`）與 `BUG-02`（Perfetto `traced`）：Fix 6 已實機穩定運行逾 2h45m 零崩潰／零重啟。
+> - `BUG-07`（自動亮度）：**更正！不再判定為硬件故障**——Fix 6 實機 `tcs3701` 光感（`0x33`/`0x34`）已枚舉並回報 42 筆事件（66/56/48/21 lux），刷 Fix 8 後須亮屏實測。
+> - **Fix 8 已修正（🟡 待上機）**：TASK-1 通訊錄 `NightModeUtils` 遞迴（`4ef73db`）、TASK-2 AudioX `createEffect() error -2`（`28de4ca`）、TASK-5 `OplusBatteryServiceFeature.ensureConnect` 查詢風暴（`a11a255`）、TASK-9 `DmtpClient` `radio` AVC 輪詢（`28de4ca`）、TASK-8 `del-app` 髒刷補裝工具（`3136e25`）、TASK-10 工具鏈安全加固（`3da090d`）。
+> - **SoundTrigger**：`⚠️ 安全降級`（vendor 無 `sound_trigger*.so`，不影響錄音與通話）。
+> - **VoLTE / IMS**：`⏸️ 受外部條件阻塞`（須合法同簽名 ColorOS 15/16 HIDL `ims.apk`）。
 
 ## 總體評級與 Top 3 日用短板
 
@@ -44,7 +54,7 @@
 | 基礎語音通話與短訊（CSFB / 雙向音質） | `🧪 MANUAL` | `IRadio@1.0..1.5`、`IQcRilAudio` 正常且 CS `IN_SERVICE`；須實機撥打／接聽電話測試語音清晰度、CSFB 回落及聽筒／麥克風切換 |
 | Wi-Fi（5 GHz / DHCP / 連線） | `✅ PASS` | `cnss-daemon`、`vendor.wifi_hal_legacy`、`wificond` 全部 `running`；開機後已驗證 5220 MHz 連線 `"Good luck"` 並完成 DHCP（`192.168.0.104/24`；體檢當下為用戶關閉狀態） |
 | 藍牙（BT HAL / 配對 / 藍牙音訊） | `🧪 MANUAL` | `IBluetoothHci@1.0`、`vendor.qti.hardware.bluetooth_audio@2.0..2.1` 與 `IBluetoothAudioProviderFactory` 皆正常，已保留 `"OPPO Enco X3"` 配對紀錄；須實機連接藍牙耳機測試播放與通話 |
-| NFC 與安全元件（SE） | `✅ PASS` | `dumpsys nfc` 顯示 `mState=on`、`vendor.nfc_hal_service=running`，`ISecureElement@1.0..1.2`（SIM1/SIM2）正常；用戶實測 NFC 拍卡讀寫正常 |
+| NFC 與安全元件（SE） | `⏭️ 硬件已拆除，排除` | 用戶已物理拆除 NFC 硬件，相關報錯排除，不修改 SELinux 或框架 |
 | GPS / GNSS 衛星定位 | `✅ PASS` | `IGnss@1.0..2.1`、`gnss_service`、`loc_launcher` 全部 `running`，`gps provider` 已啟用（`qcom;MPSS.HI.4.3.c2`）；用戶實測戶外 GPS 搜星正常 |
 
 ### 3. 核心硬體與多媒體（Core Hardware & Multimedia）
@@ -52,14 +62,15 @@
 | 項目 | 狀態 | 關鍵證據／核心根因 |
 |---|---|---|
 | 螢幕解析度、120Hz 高刷與圓角／挖孔 | `✅ PASS` | `1080×2400 @ 120Hz`（支援 `60/120Hz`、`440 dpi`、HDR `[2,3,4]`、ColorModes `[0,7,9]`）、73px 圓角與 102px 置中前鏡挖孔完全準確 |
-| 自動亮度（環境光感 `TYPE_LIGHT`） | `❌ FAIL` | `mLightSensor=null`，SLPI 缺少 `ambient_light` 等 8 個光感節點（I2C `ADDR_NACK`；Infinity-X 原裝內核對照同缺，高概率硬體排線或底層固件問題） |
+| 自動亮度（環境光感 `TYPE_LIGHT`） | `🧪 MANUAL` | **更正**：Fix 6 實機 `tcs3701`（`0x33`/`0x34`）已正常枚舉並回報 42 筆事件（66/56/48/21 lux）；前次取樣時螢幕為 OFF，須於亮屏狀態實測遮光／強光切換與跨開機穩定性 |
 | 息屏顯示（AOD）與息屏切換 | `❌ FAIL` | 用戶實測息屏與 AOD 異常；`dumpsys display` 見 `mScreenBrightnessDozeConfig=0.0`、進 `DOZE` 背光壓至 `1.0`（低於下限 `222.0 / 8191.0`），且缺 `IDisplayPanelFeature` 致 `hbmControl` 報 `NoSuchElementException` |
 | 側邊指紋辨識（Biometrics） | `✅ PASS` | `FingerprintProvider/defaultHIDL`、`IBiometricsFingerprint@2.1`、`IXiaomiFingerprint@1.0` 正常在線，`HAL deaths: 0`，2 隻已錄入指紋保留正常 |
 | 基礎感應器（加速／陀螺／磁力／氣壓／距離／計步） | `✅ PASS` | 49/49 硬體感應器運行中（0 disabled）：`lsm6dso`（加速+陀螺）、`ak0991x`（指南針）、`bosch_bmp285`（氣壓）、`Proximity Sensor(8)`、`step_counter/detector` 全部在線 |
 | 線性震動馬達（Vibrator） | `✅ PASS` | `IVibrator/default` 與 `ILinearmotorVibratorService` 正常，支援 `ON_CALLBACK` / `PERFORM_CALLBACK` / `AMPLITUDE_CONTROL` / `EXTERNAL_CONTROL` |
 | 相機 HAL 與 4K 視頻拍攝（Aperture） | `❌ FAIL` | 基礎相機 HAL 與 8 顆鏡頭在線，但用戶實測無法拍攝 4K 視頻；主因 `/system/build.prop:207` `debug.stagefright.ccodec=1` 隱藏 `c2.qti.hevc.encoder` 並將 `c2.qti.avc.encoder` 降權至 `rank: 4294967295`（另前鏡 `Camera 1` 不支援 4K 流配置屬硬體限制）；靜態拍照與多攝切換仍待確認 |
 | 音訊系統（雙揚聲器／錄音） | `✅ PASS` | 用戶實測雙揚聲器播放與錄音正常（`createEffect() error -2` 不影響基本收放音） |
-| 離線語音喚醒（SoundTrigger） | `❌ FAIL` | `vendor` VINTF 未提供 `ISoundTriggerHw@2.0..2.3`（`audiohalservice: Could not register Soundtrigger API`），離線熱詞喚醒不可用（不影響普通麥克風） |
+| 離線語音喚醒（SoundTrigger） | `⚠️ 安全降級` | `vendor` 無 `sound_trigger*.so` 且 VINTF 無 `ISoundTriggerHw`；僅開機記錄一次即止，不影響普通錄音、通話與語音輸入 |
+| 閃光燈／手電筒（Flashlight / Torch） | `⏭️ 硬件已拆除，排除` | 用戶已物理拆除閃光燈硬件，相關直接報錯排除，不移除共用相機框架 |
 | 影音 4K/HDR 硬體編解碼與 Widevine DRM | `❌ FAIL` | 用戶實測 4K/HDR 硬解異常；`/system/build.prop:207` `debug.stagefright.ccodec=1` 導致 `c2.qti.hevc.decoder`、`c2.qti.vp9.decoder` 等 11 個高通硬解器全部未註冊，僅存 `c2.qti.avc.decoder` 被壓到 `rank: 4294967295`（低於軟解 `512`），YouTube 退化為軟解（`decs: hw.0_sw.1`） |
 
 ### 4. 電源與日用細節（Power & Daily Driver Details）

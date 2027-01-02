@@ -192,3 +192,21 @@ BUG-11 降 P1 進觀察名單；BUG-02 已修待上機；BUG-04/05a 屬 base ven
   - `com.heytap.accessory` 每 ~3 秒輪詢 `D AudioManager: isBluetoothScoOn()=false, calling application:com.heytap.accessory`（buffer 52 次）；另 `avc denied { read } bluetooth_prop`（`platform_app`）及 `vendor.qti.hardware.perf2.IPerf` SELinux denied、DRS bind 超時。
   - 缺失 provider 統計（logcat）：`com.oplus.romupdate.provider.db` 196 次、`com.oplus.statistics.provider` 56 次、`com.platform.usercenter.vip` 36 次、`com.nearme.instant.platform.sharedDataCentre` 28 次等，多屬已移除 OTA／統計／Instant app 的非致命查詢。
 - **藍牙底層本身正常**：14:02:05–14:02:06 Enco X3 ACL/A2DP/HFP 連線成功，Oplus Bluetooth stack `bt_device_interop` 正常匹配 Enco X3，`oplus_3rd_earbud_echo` 有 ACL 通知；問題集中在上層 `com.oplus.melody` 缺失，不是藍牙 HAL／配對失效。
+
+## Fix 8 全面修復與實機狀態更新（2027-01-02 17:45 HKT）
+
+**實機基準**：`c543703f`（Fix 6 `82e3fd5`，開機約 2h56m，Root 正常、Enforcing）。用戶確認**物理拆除 NFC 及閃光燈／手電筒硬件**，相關報錯一律排除（`⏭️ 硬件已拆除，排除`），不修改 SELinux 或共用框架。Fix 8 基於 Fix 7 `7bb6bfc` 整合。
+
+| 編號 | 狀態 | 根因與處置（對應 Commit） |
+|---|---|---|
+| **TASK-1** 通訊錄 `StackOverflowError` | 🟡 已修改待上機 | `Contacts.apk` `d65.n()` 在 `Settings.System.DarkMode_BackgroundMaxL_System` 為 `null` 時以 `-1.0f` 哨兵無限遞迴（`NightModeUtils.kt`）；新增 `init/vili_boot_defaults.sh` 僅於空值時補預設 `8.0`（`4ef73db`） |
+| **TASK-2** (`BUG-05`) AudioFlinger `error -2` | 🟡 已修改待上機 | 2,619× 全數查詢 UUID `41f6c0f4-5d8f-11ec-bf63-0242ac130002`（`AudioEffectCenter.apk`）；停用 `audiox_support` / `audioeffect_support` / `effect.combined`，保留 `dualspk_support`（`28de4ca`） |
+| **TASK-3** (`BUG-05a`) SoundTrigger | ⚠️ 安全降級 | `vili` vendor 無任何 `sound_trigger*.so` 且 VINTF 無 `ISoundTriggerHw`；`patch_services_soundtrigger.py` 已確保僅開機記錄一次即止，不影響錄音、通話與語音輸入 |
+| **TASK-4** (`BUG-03`) VoLTE / IMS | ⏸️ 受外部條件阻塞 | `android.uid.qtiphone` 共用 OnePlus `platform` 簽名（`E4980240...BF9E`），禁止混換 Infinity-X APK 或繞過簽名；須合法同簽名 ColorOS 15/16 HIDL `ims.apk` |
+| **TASK-5** (`BUG-04`) `getIChargerService fail` | 🟡 已修改待上機 | `oplus-services.jar` 新增第 5 號補丁短路 `OplusBatteryServiceFeature.ensureConnect()Z` → `return false`，消除 20,760× 失敗查詢（`a11a255`）；不硬編碼電池健康度 |
+| **TASK-6** (`BUG-07`) 自動亮度 | 🟡 待亮屏複測 | **更正**：不再判定為硬件故障；Fix 6 實機 `tcs3701`（`0x33`/`0x34`）已枚舉並回報 42 筆事件（66/56/48/21 lux），前次取樣螢幕為 OFF，刷 Fix 8 後須亮屏實測 |
+| **TASK-7** (`BUG-14`) 4K/HDR 硬解 | ✅ 配置已驗證 | Fix 6 實機 `debug.stagefright.ccodec=4`，13 個 `c2.qti.*` 以 `rank: 256` 註冊；`media_profiles_lahaina.xml` 具 `3840x2160`（前鏡硬體無 4K） |
+| **TASK-8** (`SYS-01`) Fix 7 生態與髒刷補裝 | 🟡 已修改待上機 | Fix 7 `system_a` 含全部 10 個非空 APK；新增 `tools/install_delapps_dirty.py`（`--check` 只讀、`--install` 選用冪等補裝，`3136e25`） |
+| **TASK-9** (`BUG-09`) `DmtpClient` `radio` AVC | 🟡 已修改待上機 | 12,274× `default_android_hwservice` + 3,715× `default_android_service` 來自 `DmtpClient` 3 秒重試；停用 `oplus.software.radio.virtualmodem_support` 根除輪詢，零放寬 `radio` SELinux（`28de4ca`） |
+| **TASK-10** 工具鏈靜態缺陷 | ✅ 已修復且離線驗證 | `BUILD-01`、`XML-01`、`META-01/02`、`OTA-03`、`ELF-01/02/03`、`AUDIT-01/03`、`INIT-01/02`、`RRO-01`、`POL-01`、`FLASH-02/03` 全部修復並通過語法/AST/單元測試（`3da090d`） |
+| **NFC / 閃光燈**（`BUG-08a` 等） | ⏭️ 硬件已拆除，排除 | 用戶已物理拆除 NFC 與閃光燈／手電筒硬件 |

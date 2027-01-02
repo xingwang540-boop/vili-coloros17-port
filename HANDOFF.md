@@ -1,6 +1,24 @@
 # HANDOFF.md — Xiaomi 11T Pro (`vili`) ColorOS 17 Port
 
-> 更新於 2027-01-02 16:18 HKT。實機 `c543703f` 已運行 **Fix 6 (`82e3fd5`)** 並通過底層實機驗證；**Fix 7（方案 A：恢復 10 個 ColorOS 生態／工具 App）** 已改碼，待觸發 Option B 增量 CI 建置。
+> 更新於 2027-01-02 17:45 HKT。**Fix 8（基於 Fix 7 `7bb6bfc` 整合）** 全部 5 個根因修復 commit 已完成本地驗證，即將觸發單次 Option B 增量 CI（`targets=system,system_ext,product`）。實機 `c543703f` 仍運行 **Fix 6 (`82e3fd5`)**；用戶決定不單獨刷 Fix 7，待 Fix 8 建置校驗完成後一次過髒刷驗收。本輪未重啟、未刷寫、未修改實機設定。
+
+> **【極重要：實機硬件特殊情況】** 用戶已**物理拆除 NFC 及閃光燈／手電筒（Flashlight / Torch）硬件**。相關缺失與直接報錯一律標記為 `⏭️ 硬件已拆除，排除`，**嚴禁**嘗試修復已拆除硬件、放寬 SELinux 或移除共用相機／支付框架。
+
+## Fix 8 整合進度（基於 Fix 7 `7bb6bfc`）
+
+- **`4ef73db`（TASK-1，Contacts `StackOverflowError`）**：新增 `init/vili_boot_defaults.sh` 並在 `init/zz_vili_port.rc` 的 `sys.boot_completed=1` 單次呼叫（僅當 `Settings.System.DarkMode_BackgroundMaxL_System` 為 `null`/空時補設預設值 `8.0`，永不覆蓋用戶設定），修正 `NightModeUtils.kt` 無限遞迴。
+- **`28de4ca`（TASK-2 / TASK-9，AudioX & DmtpClient）**：於 `tools/build_rom.sh` `disable_sub` 停用 `oplus.software.audio.audiox_support`、`audioeffect_support`、`effect.combined` 及 `oplus.software.radio.virtualmodem_support`（保留 `dualspk_support`），消除 2,619× `createEffect() error -2` 與 15,989× `radio` → `DmtpClient` AVC 輪詢（零違反 `radio` 紅線）。
+- **`a11a255`（TASK-5，Oplus ICharger 查詢風暴）**：`tools/patch_oplus_services.py` 新增第 5 號補丁短路 `OplusBatteryServiceFeature.ensureConnect()Z` → `return false`（消除 20,760× `getIChargerService fail`），保留小米標準 `power_supply` 安全充電與溫控。
+- **`3136e25`（TASK-8，髒刷 `del-app` 補裝工具）**：新增 `tools/install_delapps_dirty.py`（`--check` 只讀檢查；`--install` 選用拉回並 `adb install -r` 具冪等性補裝）。
+- **`3da090d`（TASK-10，工具與腳本防呆加固）**：一次修復 `BUILD-01`、`XML-01`、`META-01/02`（`build_rom.sh`）、`OTA-03`（`oplus-ota`、`download_donor.py`）、`ELF-01/02`（`patch_vili_vendor_hals.py`）、`ELF-03`/`AUDIT-01`（`patch_qspm_waits.py`）、`INIT-01/02`/`RRO-01`/`AUDIT-03`/`META-01`/`POL-01`（`verify_rom_offline.py`）、`FLASH-02/03`（`flash_helper.ps1`）。
+- **Fix 8 CI 狀態**：待 push 與觸發 Option B 增量 CI（`targets=system,system_ext,product`，獨立保存至 `scratch\vili-fix8\`，不覆蓋 `vili-fix6` / `vili-fix7`）。
+
+## Fix 7 映像與刷前基線（保留不覆蓋）
+
+- [CI 53271457422](https://github.com/xingwang540-boop/vili-coloros17-port/actions/runs/53271457422) 成功，來源與本機 `BUILD_REVISION.txt` 同為 `7bb6bfcc8bdd211296b5e46ecb13d7dc0fe4731a`。本機 `C:\Users\Andy\.gemini\antigravity\brain\6e12d7ff-e8e8-4016-bd7c-cac779735c53\scratch\vili-fix7\super.img` 共 7,908,359,228 B，重算 SHA-256 `528a000ba8ddb9f95ed95f7a5a26339ab8006437054b918dda3c418ea0ddaf56` 相符。Sparse 238 chunks，展開 9,126,805,504 B，邏輯總量 7,908,589,568 B，距上限 1,141.0 MiB。
+- CI 僅檢查 App 目錄，另直接核對 Fix 7 的 `system_a` EROFS，以下 10 個 APK 均為非空檔案（Melody.apk 28,603,315 B）。Fix 6 手機對應路徑仍為 0/10，抽樣見缺失 RomUpdate、UserCenter、CardService、Melody provider。刷後須驗證安裝、provider、Enco X3 彈窗與控制。
+- **Fix 6 本次開機**：Root 正常、Enforcing。17:15 左右 `.qtidataservices` PID 3566 與 `traced` 均已連續運行約 2h45m，UID 10119 在受限網路清單，未見 restarting，指紋 HAL deaths 0。Codec2=4、Doze=0.062992126 只確認配置。14:35:28 通訊錄 `preInflate` 有一次 `StackOverflowError`，堆疊見 `NightModeUtils.kt`（已於 Fix 8 `4ef73db` 修正）。
+- **基線狀態更新**：AudioFlinger `createEffect() error -2`（已於 Fix 8 `28de4ca` 停用 AudioX）、`getIChargerService fail`（已於 Fix 8 `a11a255` 短路）、`DmtpClient` `radio` AVC（已於 Fix 8 `28de4ca` 停用 `virtualmodem_support`）、SoundTrigger `Modules have not yet been enumerated.`（`⚠️ 安全降級`，vendor 無 `sound_trigger*.so`）、VoLTE/IMS `service IMS is not available. [PHONE0]`（`⏸️ 受外部條件阻塞`）、NFC／閃光燈（`⏭️ 硬件已拆除，排除`）。
 
 ## 本輪建置與交接
 
@@ -16,7 +34,7 @@
   - 繼續移除：`OplusCamera`（改用 `Aperture`）、`OTA`/`Cota`/`SAUHelper`、`DCS`、Facebook、商業廣告與推廣 `del-app`、`my_product/del-app`。
   - `tools/verify_rom_offline.py` 已補齊 `KeKeMarket` 與上述 10 個恢復目錄的離線存在性檢查。
   - 一併納入先前提交：`4178ef6`（OTA `ZERO=6` 與分區雜湊校驗）、`2b3a9b9`（targets 規範化＋Windows `mke2fs` 雜湊固定）、`5b67ea4`（2 條 Qualcomm Perf `dontaudit`）。
-  - **髒刷備註**：`KeKeUserCenter`、`CardService`、`RomUpdate` 髒刷後立即生效；`del-app` 內新恢復的 APK（尤其 `Melody`）於全新安裝會自動安裝，保留資料髒刷後可用 `adb install /my_stock/del-app/Melody/Melody.apk` 直接補裝，毋須洗機。
+  - **髒刷備註**：先確認核心服務與 del-app 的實際安裝狀態，缺 Melody 時須經授權再補裝。手機端路徑要用裝置端安裝工具，或先拉回電腦再用 adb install。
 - **歷史建置紀錄**：`5b67ea4` Run [53257206420](https://github.com/xingwang540-boop/vili-coloros17-port/actions/runs/53257206420) 成功（本機 `ROM_成品_一鍵刷機包/Fix6-5b67ea4/super.img`，`super` 剩餘空間 1,520.3 MiB）；`82e3fd5` Run [53256073487](https://github.com/xingwang540-boop/vili-coloros17-port/actions/runs/53256073487) 成功。
 - **指紋與 CNE 技術備註**：指紋採用巢狀資源（`0x0d010008`），框架 AIDL 路徑用 `getResourceId` 讀外層，禁止攤平。CNE 實機 `--check` 顯示 UID 10119 已列入，普通 vendor app 授權由 UID 後備完成。
 
@@ -52,16 +70,17 @@
 
 | 優先級 | 項目 | 狀態與策略 |
 |---|---|---|
-| P1（獨立風險隔離） | **VoLTE / IMS**（`org.codeaurora.ims`） | `android.uid.qtiphone` 三套件共用 OnePlus `platform` 簽名（`E4980240...BF9E`），禁止直接混換 Infinity-X APK；僅考慮取官方同簽名 ColorOS 15/16 HIDL `ims.apk` 並先以 `dex2oat64 --compiler-filter=verify` 驗過後再單獨評估。 |
-| P1（外部硬體／固件） | **自動亮度（`TYPE_LIGHT`）**（Issue E） | Infinity-X 原裝內核對照仍缺 8 個光感、A/B 底層分區一致、BU27030 I2C bus 2 `ADDR_NACK`；移出 port 修補範圍，待原廠完整固件對照拍板。 |
-| P2 | **電池健康 SOH 顯示**（`BUG-04`） | `com.oplus.battery` 查缺席的 Oplus `ICharger` / `/sys/class/oplus_chg/battery/`，實際標準 sysfs 健康度約 67%（`cycle_count=582`），不影響基礎充電。 |
-| P2 | **SELinux 殘餘 AVC / SoundTrigger / 建置工具健壯性** | 見 `TASKS.md`（`TASK-2`/`TASK-3`）與 `diag/bug_report.md`（`OTA-01` 注意 `ZERO=6`/`MOVE=2`、`OTA-02`、`BUILD-01/02`、`FLASH-04` CI 補 `mke2fs`、`CI-02` 分卷數）。 |
-| 待實機手測 | 語音通話/CSFB、藍牙耳機、低電量快充瓦數、拔線過夜深睡 | 待用戶方便時實測回報。 |
+| P1（外部條件阻塞） | **VoLTE / IMS**（`org.codeaurora.ims`） | `⏸️ 受外部條件阻塞`：`android.uid.qtiphone` 三套件共用 OnePlus `platform` 簽名（`E4980240...BF9E`），禁止混換 Infinity-X APK 或繞過簽名；須合法取得同簽名 ColorOS 15/16 HIDL `ims.apk` 並通過 `dex2oat64 --compiler-filter=verify`。 |
+| 待複測 | **自動亮度（BUG-07）** | **更正：不再判定為硬件故障**。Fix 6 實機 `tcs3701`（`0x33`/`0x34`）已枚舉並回報 42 筆事件（66/56/48/21 lux）；`OplusBrightnessAmbientAdapter` 取樣時螢幕 OFF，刷 Fix 8 後須亮屏測遮光／強光切換與跨開機穩定性。 |
+| P2 | **SoundTrigger 語音喚醒**（`BUG-05a`） | `⚠️ 安全降級`：vendor 無 `sound_trigger*.so` 且 VINTF 無 `ISoundTriggerHw`，僅啟動時記錄一次即止，不影響錄音、通話與語音輸入。 |
+| 排除 | **NFC / 閃光燈／手電筒** | `⏭️ 硬件已拆除，排除`：用戶已物理拆除 NFC 與閃光燈硬件，相關報錯排除，不改 SELinux 或框架。 |
+| P2 | **電池健康 SOH 顯示**（`BUG-04`） | `OplusBatteryServiceFeature.ensureConnect` 已於 Fix 8 `a11a255` 短路停止 20k+ 查詢；實際標準 sysfs `charge_full=3048000 / design=5000000`（估算 ~61–67%，`cycle_count=582`），不硬編碼或偽造原廠認證。 |
+| 追蹤中 | **殘餘 `priv_app_36` AVC 與待手測項** | `priv_app_36 -> app_data_file`（4,277×）為髒刷遺留 `com.heytap.market` 標籤，未經用戶同意不清除 `/data`。 |
+| 待實機手測 | 語音通話/CSFB、Enco X3 藍牙耳機彈窗、低電量快充瓦數、拔線過夜深睡 | 待 Fix 8 髒刷後實測回報。 |
 
 ## 4. 下一步行動
 
-1. 觸發 Fix 7 Option B 增量 CI（`targets=system,system_ext,product` 缺一不可，因為 `built-baseline-v1` 早於 Fix 4/5/6）：
-   `gh workflow run build-rom.yml -f mode=incremental -f targets=system,system_ext,product -f build_super=true -f publish_release=false`
-2. CI 完成後核驗 `dev-test-v1` 的 `BUILD_REVISION.txt`、parts 與 `super.img` SHA-256、sparse magic `0xED26FF3A` 與 `super` 容量餘量。
-3. 經用戶確認後保留資料髒刷 `super.img`（不加 `-w`、不動高危分區），再按需要以 `adb install /my_stock/del-app/Melody/Melody.apk` 補裝 `Melody`，驗證 Enco X3 彈窗、`KeKeUserCenter`/`CardService`/`RomUpdate`、缺失 provider 數量下降，並回歸 4K 錄影/硬解、AOD、Perfetto、CNE、側指紋及 5G。
-4. 實機關鍵項目全部通過後，先刷新 `built-baseline-v1` 再評估正式發布 `v1.0.0`。
+1. 推送 Fix 8 並觸發單次 Option B 增量 CI（`targets=system,system_ext,product`），下載並核驗至 `scratch\vili-fix8\super.img`（不覆蓋 `vili-fix6`/`vili-fix7`）。
+2. **等待用戶明確授權**後再重啟進入 Fastboot 髒刷 Fix 8 `super.img`（保留資料、不加 `-w`、不動高危分區）。
+3. 刷後用 `python tools/install_delapps_dirty.py --serial c543703f --check` 確認 7 個 `del-app`（需要時經授權執行 `--install all`），驗收通訊錄深色模式、AudioFlinger、`ensureConnect`、`DmtpClient` AVC、亮屏自動亮度、Enco X3 彈窗及全部既有功能回歸。
+4. 實機關鍵項目通過後，刷新 `built-baseline-v1` 再評估正式發布 `v1.0.0`。
