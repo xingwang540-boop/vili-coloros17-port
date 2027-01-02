@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Apply all 4 cross-vendor patches to ColorOS 17 oplus-services.jar in-place:
+"""Apply all 5 cross-vendor patches to ColorOS 17 oplus-services.jar in-place:
 
 1. OplusEngineerFwService.getEngineerService():
    NOP `if-eqz isRootVersion()` so release builds never hang at boot phase 480 waiting on IEngineer.
@@ -10,6 +10,8 @@
    (fixes Xiaomi fpc1541 side sensor whose enrollment count exceeds 20 steps).
 4. OplusSideFingerprint.sendFingerprintCmdWithMonitor(ILjava/util/ArrayList;)I:
    Return 0 immediately instead of calling absent OPPO vendor HIDL@2.1 extension (prevents -1 / log spam on Xiaomi mfp-daemon).
+5. OplusBatteryServiceFeature.ensureConnect()Z:
+   Return false immediately when Oplus ICharger HAL is absent (eliminates 20k+ `getIChargerService fail` retries/log spam).
 
 Writes in-place preserving owner/mode/SELinux xattrs and 4-byte aligns uncompressed dex entries.
 """
@@ -124,6 +126,30 @@ def patch_sidefp_cmd_in_jar(jar: Path, check_only: bool) -> bool:
     return True
 
 
+def patch_icharger_connect_in_jar(jar: Path, check_only: bool) -> bool:
+    cls, name, proto = "Lcom/android/server/OplusBatteryServiceFeature;", "ensureConnect", "()Z"
+    new = bytes.fromhex("12000f00")  # const/4 v0, 0; return v0
+    found = list(dm.hits(str(jar), cls, name, proto))
+    if len(found) != 1:
+        raise ValueError(f"{cls}.{name}: expected 1 match, found {len(found)}")
+    n, d, off, size, _ = found[0]
+    code = d[off : off + size]
+    if code.startswith(new):
+        print(f"  ensureConnect: already patched ({n})")
+        return True
+    if check_only:
+        print(f"  ensureConnect: NOT patched ({n})")
+        return False
+    if size < 8 or code[0:2] != b"\x54\x10":
+        raise ValueError(f"ensureConnect: unexpected prologue {code[:12].hex()}")
+    b = bytearray(d)
+    b[off : off + len(new)] = new
+    dm.fix_header(b)
+    dm.rewrite(str(jar), {n: bytes(b)})
+    print(f"  ensureConnect: patched -> return false ({n})")
+    return True
+
+
 def main() -> None:
     args = sys.argv[1:]
     check_only = False
@@ -155,6 +181,10 @@ def main() -> None:
 
     # 4. Side fingerprint OPPO vendor HAL cmd stub
     if not patch_sidefp_cmd_in_jar(jar, check_only):
+        raise SystemExit(1)
+
+    # 5. Oplus ICharger ensureConnect()Z short-circuit
+    if not patch_icharger_connect_in_jar(jar, check_only):
         raise SystemExit(1)
 
     print("patch_oplus_services: PASS")
