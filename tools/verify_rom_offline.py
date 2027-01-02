@@ -205,10 +205,14 @@ def check_miuicamera(tree: Path, repo: Path, targets: list[str]) -> None:
         vbp_lines = (tree / "vendor/build.prop").read_text(encoding="utf-8", errors="ignore").splitlines()
         if not any(l.startswith("vendor.camera.aux.packagelist=") and "com.android.camera" in l for l in vbp_lines):
             raise SystemExit("FAIL: vendor/build.prop missing com.android.camera in vendor.camera.aux.packagelist")
-        vfc_txt = (tree / "vendor/etc/selinux/vendor_file_contexts").read_text(encoding="utf-8", errors="ignore")
-        if not any("libmialgoengine" in l and "same_process_hal_file" in l for l in vfc_txt.splitlines()):
-            raise SystemExit("FAIL: vendor_file_contexts missing same_process_hal_file entry for libmialgoengine.so")
-        print(f"  [PASS] vendor: {len(fpm.LUT_PNGS)} Leica LUT PNGs, aux.packagelist & libmialgoengine sphal label verified")
+        vfc_lines = (tree / "vendor/etc/selinux/vendor_file_contexts").read_text(encoding="utf-8", errors="ignore").splitlines()
+        for sphal_tok in ("libmialgo_utils", "libmibokeh_"):
+            if not any(sphal_tok in l and "same_process_hal_file" in l for l in vfc_lines):
+                raise SystemExit(f"FAIL: vendor_file_contexts missing same_process_hal_file entry for {sphal_tok}")
+        for daemon_tok in ("libmialgoengine", "libcamerapostproc"):
+            if any(daemon_tok in l and "same_process_hal_file" in l for l in vfc_lines):
+                raise SystemExit(f"FAIL: vendor_file_contexts must NOT label daemon lib {daemon_tok} as same_process_hal_file")
+        print(f"  [PASS] vendor: {len(fpm.LUT_PNGS)} Leica LUT PNGs, aux.packagelist & sphal labels verified (daemon libs preserved)")
 
 
 def check_boot_defaults(tree: Path, repo: Path, rc: str) -> None:
