@@ -44,6 +44,8 @@ on boot
     setprop persist.sys.saupwk_test true
     setprop persist.sys.saupwk_en false
     setprop persist.sys.pkwallet.support false
+    # Disable ColorOS horae daemon even across dirty flashes (keeps Xiaomi mi_thermald + vendor.thermal-hal active)
+    setprop persist.sys.horae.enable 0
 
 on property:sys.boot_completed=1
     write /metadata/vili_port_stage boot_completed

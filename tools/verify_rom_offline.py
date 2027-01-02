@@ -441,6 +441,13 @@ def main() -> None:
             if not (tree / req_dir).is_dir():
                 raise SystemExit(f"FAIL: {req_dir} is missing (required for {desc})")
         check_del_apps(tree / "system/my_stock/del-app")
+        therm_xml = tree / "system/my_stock/etc/ThermalServiceConfig/sys_thermal_config.xml"
+        if therm_xml.is_file():
+            troot = ET.fromstring(therm_xml.read_text(encoding="utf-8"))
+            for tag in ("isOpen", "is_feature_on"):
+                el = troot.find(tag)
+                if el is None or (el.text or "").strip() != "0":
+                    raise SystemExit(f"FAIL: sys_thermal_config.xml <{tag}> is not 0")
         games = tree / "system/my_stock/priv-app/OplusGames/OplusGames.apk"
         if not games.is_file() or parse_apk_package_name(games) != "com.oplus.games":
             raise SystemExit("FAIL: missing or incorrect Game Space (OplusGames)")
@@ -465,6 +472,13 @@ def main() -> None:
         if "com.heytap.market" not in bcms:
             raise SystemExit("FAIL: system_ext/oplus/oplus_cpt_list.xml missing <bcm>com.heytap.market</bcm>")
         print("  [PASS] system_ext: oplus_cpt_list.xml has <bcm>com.heytap.market</bcm> (OplusModelUtil CPT 740)")
+        sebp = tree / "system_ext/etc/build.prop"
+        if not sebp.is_file():
+            raise SystemExit("FAIL: missing system_ext/etc/build.prop")
+        sebp_lines = sebp.read_text(encoding="utf-8", errors="ignore").splitlines()
+        if "persist.sys.horae.enable=0" not in sebp_lines or any(l == "persist.sys.horae.enable=1" for l in sebp_lines):
+            raise SystemExit("FAIL: system_ext/etc/build.prop must set persist.sys.horae.enable=0 (and not 1)")
+        print("  [PASS] system_ext: persist.sys.horae.enable=0 verified (horae disabled; Xiaomi thermal HAL kept)")
 
     if "product" in targets:
         rro_specs = [
@@ -498,6 +512,7 @@ def main() -> None:
         for req_zz in (
             "setprop vendor.fingerprint.aidl.support 0",
             "setprop persist.vendor.sensors.allow_non_default_discovery true",
+            "setprop persist.sys.horae.enable 0",
             "on property:sys.usb.config=mtp,adb && property:sys.usb.configfs=2",
         ):
             if req_zz not in zz_lines:

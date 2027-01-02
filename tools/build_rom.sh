@@ -300,6 +300,27 @@ if s2 != s:
 PY
     fi
 
+    THERMAL_XML="$TREE/system/my_stock/etc/ThermalServiceConfig/sys_thermal_config.xml"
+    if [ -f "$THERMAL_XML" ]; then
+        python3 - "$THERMAL_XML" <<'PY'
+import pathlib, re, sys
+import xml.etree.ElementTree as ET
+p = pathlib.Path(sys.argv[1])
+s = p.read_text(encoding="utf-8")
+ET.fromstring(s)
+for tag in ("isOpen", "is_feature_on", "is_upload_dcs", "is_upload_log", "is_upload_errlog"):
+    s = re.sub(rf'<{tag}>\s*1\s*</{tag}>', f'<{tag}>0</{tag}>', s)
+root = ET.fromstring(s)
+for tag in ("isOpen", "is_feature_on"):
+    el = root.find(tag)
+    if el is None or (el.text or "").strip() != "0":
+        raise SystemExit(f"ERROR: failed to disable <{tag}> in {p}")
+with open(p, "r+", encoding="utf-8") as f:
+    f.write(s); f.truncate()
+print("  ~ disabled ColorOS software thermal config in my_stock/etc/ThermalServiceConfig/sys_thermal_config.xml")
+PY
+    fi
+
     VINTF_XML="$TREE/system/system/etc/vintf/manifest.xml"
     if [ -f "$VINTF_XML" ]; then
         python3 - "$VINTF_XML" <<'PY'
@@ -421,6 +442,24 @@ else:
 PY
     else
         echo "ERROR: Missing $CPT_XML!"
+        exit 1
+    fi
+
+    # Disable ColorOS horae thermal daemon (polls absent /proc/shell-temp every 5s and fabricates 39C).
+    # Xiaomi hardware thermal protection (mi_thermald + vendor.thermal-hal) stays untouched and active.
+    SEBP="$TREE/system_ext/etc/build.prop"
+    if [ -f "$SEBP" ]; then
+        python3 - "$SEBP" <<'PY'
+import pathlib, sys
+p = pathlib.Path(sys.argv[1])
+lines = [l for l in p.read_text(encoding="utf-8", errors="ignore").splitlines() if not l.startswith("persist.sys.horae.enable=")]
+lines.append("persist.sys.horae.enable=0")
+with open(p, "r+", encoding="utf-8") as f:
+    f.write("\n".join(lines) + "\n"); f.truncate()
+print("  ~ set persist.sys.horae.enable=0 in system_ext/etc/build.prop (keeps Xiaomi mi_thermald/thermal-hal)")
+PY
+    else
+        echo "ERROR: Missing $SEBP!"
         exit 1
     fi
 fi
