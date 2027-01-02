@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """Extract selected partitions from a local Android OTA zip containing an uncompressed payload.bin."""
 import bz2
+import hashlib
 import lzma
 import struct
 import sys
+import tempfile
 import zipfile
 from pathlib import Path
 
@@ -79,6 +81,8 @@ def extract_partitions(zip_path: Path, out_dir: Path, targets: list[str]) -> Non
     print(f"payload.bin offset={payload_off}, size={payload_size:,}")
 
     with open(zip_path, "rb") as f:
+        if payload_size < 24:
+            raise ValueError("Truncated payload header")
         f.seek(payload_off)
         magic = f.read(4)
         if magic != b"CrAU":
@@ -87,11 +91,15 @@ def extract_partitions(zip_path: Path, out_dir: Path, targets: list[str]) -> Non
         if ver != 2:
             raise ValueError(f"Expected payload version 2, got {ver}")
         sig_len = struct.unpack(">I", f.read(4))[0]
+        if 24 + manifest_len + sig_len > payload_size:
+            raise ValueError("Payload metadata extends beyond payload.bin")
         manifest_raw = f.read(manifest_len)
         data_base = payload_off + 24 + manifest_len + sig_len
 
         top = parse_proto(manifest_raw)
         block_size = top.get(3, [4096])[0]
+        if not isinstance(block_size, int) or block_size <= 0:
+            raise ValueError("Invalid payload block size")
         print(f"CrAU v{ver}, block_size={block_size}, manifest_len={manifest_len:,}, sig_len={sig_len}")
 
         parts = {}
@@ -106,54 +114,71 @@ def extract_partitions(zip_path: Path, out_dir: Path, targets: list[str]) -> Non
             pm = parts[pname]
             new_info = parse_proto(pm[7][0])
             expected_sz = new_info[1][0]
+            expected_hash = new_info.get(2, [None])[0]
+            if not isinstance(expected_hash, bytes) or len(expected_hash) != 32:
+                raise ValueError(f"Missing or invalid SHA-256 for {pname}")
+            if not pname or pname in (".", "..") or any(c in pname for c in "/\\:"):
+                raise ValueError(f"Invalid partition name: {pname!r}")
             out_name = "vendor_boot_raw.img" if pname == "vendor_boot" else f"{pname}.img"
             out_path = out_dir / out_name
 
-            with open(out_path, "wb") as out_f:
-                out_f.truncate(expected_sz)
-                for op_raw in pm.get(8, []):
-                    op = parse_proto(op_raw)
-                    otype = op[1][0]
-                    d_off = op.get(2, [0])[0]
-                    d_len = op.get(3, [0])[0]
-                    exts = [parse_proto(e) for e in op.get(6, [])]
-                    total_ext_bytes = sum(e[2][0] * block_size for e in exts)
-
-                    if otype == 2:  # ZERO
-                        dec = b"\x00" * total_ext_bytes
-                    else:
+            with tempfile.TemporaryDirectory(dir=out_dir) as staging:
+                pending = Path(staging) / out_name
+                with pending.open("w+b") as out_f:
+                    out_f.truncate(expected_sz)
+                    for op_raw in pm.get(8, []):
+                        op = parse_proto(op_raw)
+                        otype = op[1][0]
+                        if otype == 2:  # MOVE
+                            raise ValueError(f"MOVE requires a source image for {pname}")
+                        if otype not in (0, 1, 6, 8):
+                            raise ValueError(f"Unsupported InstallOperation type {otype} in {pname}")
+                        extents = []
+                        for raw_extent in op.get(6, []):
+                            extent = parse_proto(raw_extent)
+                            offset = extent[1][0] * block_size
+                            length = extent[2][0] * block_size
+                            if not length or offset + length > expected_sz:
+                                raise ValueError(f"Destination extent out of bounds in {pname}")
+                            extents.append((offset, length))
+                        if not extents:
+                            raise ValueError(f"Missing destination extents in {pname}")
+                        d_off, d_len = op.get(2, [0])[0], op.get(3, [0])[0]
+                        if otype == 6:  # ZERO
+                            if d_len:
+                                raise ValueError(f"Unexpected data for ZERO in {pname}")
+                            zeroes = bytes(1 << 20)
+                            for offset, length in extents:
+                                out_f.seek(offset)
+                                while length:
+                                    size = min(length, len(zeroes))
+                                    out_f.write(zeroes[:size])
+                                    length -= size
+                            continue
+                        if data_base + d_off + d_len > payload_off + payload_size:
+                            raise ValueError(f"Operation data out of bounds in {pname}")
                         f.seek(data_base + d_off)
                         raw = f.read(d_len)
                         if len(raw) != d_len:
                             raise IOError(f"Short read for {pname} op offset {d_off}")
-                        if otype == 0:  # REPLACE
-                            dec = raw
-                        elif otype == 1:  # REPLACE_BZ
-                            dec = bz2.decompress(raw)
+                        if otype == 1:  # REPLACE_BZ
+                            decoded = bz2.decompress(raw)
                         elif otype == 8:  # REPLACE_XZ
-                            dec = lzma.decompress(raw)
-                        else:
-                            raise ValueError(f"Unsupported InstallOperation type {otype} in {pname}")
-
-                    pos = 0
-                    for e in exts:
-                        sb = e[1][0]
-                        nb = e[2][0]
-                        nbytes = nb * block_size
-                        chunk = dec[pos : pos + nbytes]
-                        if len(chunk) != nbytes:
-                            raise ValueError(f"Chunk length mismatch in {pname}: got {len(chunk)} vs {nbytes}")
-                        pos += nbytes
-                        write_off = sb * block_size
-                        if write_off + len(chunk) > expected_sz:
-                            chunk = chunk[: expected_sz - write_off]
-                        out_f.seek(write_off)
-                        out_f.write(chunk)
-
-            actual_sz = out_path.stat().st_size
-            if actual_sz != expected_sz:
-                raise ValueError(f"Size mismatch for {pname}: {actual_sz} != {expected_sz}")
-            print(f"  EXTRACTED {out_name:22s}: {actual_sz:>13,d} bytes (PASS)")
+                            decoded = lzma.decompress(raw)
+                        else:  # REPLACE
+                            decoded = raw
+                        if len(decoded) != sum(length for _, length in extents):
+                            raise ValueError(f"Decoded length does not match destination in {pname}")
+                        pos = 0
+                        for offset, length in extents:
+                            out_f.seek(offset)
+                            out_f.write(decoded[pos : pos + length])
+                            pos += length
+                    out_f.seek(0)
+                    if hashlib.file_digest(out_f, "sha256").digest() != expected_hash:
+                        raise ValueError(f"Partition SHA-256 mismatch for {pname}")
+                pending.replace(out_path)
+            print(f"  EXTRACTED {out_name:22s}: {expected_sz:>13,d} bytes (SHA-256 PASS)")
 
 
 if __name__ == "__main__":
