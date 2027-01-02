@@ -1,6 +1,30 @@
 # HANDOFF.md — Xiaomi 11T Pro (`vili`) ColorOS 17 Port
 
-> 更新於 2027-01-02 20:30 HKT。**Fix 8 Final v2（`5c2fd09`，[CI Run 53292592837](https://github.com/xingwang540-boop/vili-coloros17-port/actions/runs/53292592837)）已成功髒刷上實機 `c543703f` 並完成開機唯讀基線驗證**！`uid=0(root)`、`Enforcing`、`DarkMode_BackgroundMaxL_System=8.0`、CNE/`traced`/指紋/Codec2=4/AOD/`tcs3701` 全部在線，`DmtpClient` `radio` dmesg AVC 歸 `0`、`TheiaUtil` 喚醒 NPE 與 `OplusBatteryService` 風暴大幅清零，7/7 `del-app` 全部就位（待用戶授權補裝與重標商店 DE）。
+> **最新狀態（2027-01-02 21:40 HKT）**：實機 `c543703f` 運行 **Fix 8 Final v2（`5c2fd09`）**，`7/7 del-app` 已補裝完成、`com.heytap.market` DE SELinux 已重標至 `0/12` 不符、Enco X3 Melody 原生介面正常運作。**Fix 9 已先行整合 HyperOS 3 Leica 相機 v6.7（`6.7.0002800`，獨立免 LSPosed、`108MP 3:12000x9000`、`Xiaomi 11T Pro` 水印、20 個 vendor Leica LUT、保留 `Aperture` 備份），尚未觸發 CI（須帶 `targets=system,system_ext,product,vendor`）**。
+
+## Fix 9 整合進度（待用戶決定是否併入剩餘項目一次 CI）
+
+- **HyperOS 3 Leica Camera v6.7（`MiuiCamera 6.7.0002800`，本 commit）**：
+  - 來源固定：`skyyverse/proprietary_vendor_xiaomi_miuicamera@c405c6d93d526ce2a06a096fdfcc57171fd028fe`（APK `217,571,213 B`，SHA-256 `0aee0178...11b7`，`dex\n039\x00`，`sharedUserId=False`，Android 17 原生免改 `framework.jar`，26 內建 Leica LUT + 20 vendor LUT PNG、`OLivePhoto XMP` 動態相片）。
+  - 新增 `camera/shims/libgui_shim_miuicamera.c`（零依賴輸出 `_ZN7android18BnProducerListener16onBufferDetachedEi`）、`camera/configs/{public.libraries-xiaomi.txt,privapp-permissions-miuicamera.xml,default-permissions-miuicamera.xml,miuicamera-hiddenapi-package-whitelist.xml,vili_vendor_camera_sphal_libs.txt}`。
+  - 新增 `tools/fetch_patch_miuicamera.py`（固定 SHA-256 原子下載、ELF64 驗證、純 Python `classes2.dex` `LDw/a;->m` 去 `munch` 閘門 + Dalvik 邊界校驗、固定 `baksmali/smali-2.5.2.jar` 修補 `classes12.dex` 為 `3:12000x9000` 與 `Xiaomi 11T Pro`、保留 `compress_type` 重打包、`zipalign`、固定 AOSP `testkey` 簽名）與 `tools/test_fetch_patch_miuicamera.py`（6/6 PASS）。
+  - 接通 `tools/patch_vili_system.py`（`com.android.camera` 加入 privapp/aux 白名單與 `ro.product.mod_device=vili_global`）、`init/zz_vili_port.rc`、`sepolicy/vili_sepolicy.cil`（最小化 `priv_app`/`priv_app_36`/`priv_app_37`/`platform_app`/`platform_app_36` 規則，零 `app_data_file:file execute`、零 `radio` 授權）、`tools/build_rom.sh`（同時保留 `Aperture` 作安全備份；`vendor` 裝入 20 個 LUT PNG、補 `vendor.camera.aux.packagelist`、將既有 `vendor/lib64` 小米相機 sphal `.so` 標為 `same_process_hal_file`）、`tools/verify_rom_offline.py` 與 `.github/workflows/build-rom.yml`（新增 `gcc-aarch64-linux-gnu`）。
+  - **重要**：本版動到 `vendor/`，下次 CI 必須執行 `targets=system,system_ext,product,vendor`。
+- **已查明根因、待用戶確認是否併入同一輪 Fix 9 CI**：
+  1. **ColorOS 溫控雲控（`Battery.apk` `Llb/h;.R0()` / `horae`）**：實機 `sys.thermal.enable=false`、`rom_update.db` 空，目前未生效；可精準停用 `horae`（免 `/proc/shell-temp` 每 5s 報錯）與封死 ColorOS 低健康度雲控，**絕對保留**小米 `mi_thermald`、`vendor.thermal-hal` 及 `RomUpdate` 本體。
+  2. **亮屏自動亮度凍結（`BUG-07`）**：`tcs3701` (`0x33`/`0x34`) 實機已送出 4,588 筆真實 lux 事件；根因在 `dumpsys display` 顯示 `mLuxTable size=0`、`mNitTableLevel1..6 size=0`（ColorOS 17 `OplusAutomaticBrightnessController` 未匹配 `vili` 面板 ID 導致亮度曲線全空）。
+  3. **Contacts `preInflate` `StackOverflowError`（TASK-1）**：`DarkMode_BackgroundMaxL_System=8.0` 已生效，但仍出現遞迴，須追 `lq6.c()` 其餘分支。
+  4. **`AEC.AudioxService` 每 3 秒重建 `AudioxEffect`（TASK-D）**：`BootCompletedReceiver` 直接讀取 `ro.oplus.audio.effect.type=audiox_merge`。
+
+## Fix 8 Final v2 刷後授權操作與複檢（2027-01-02 20:57–21:15 HKT）
+
+`ae709af` 之後實機仍為 v2。已完成兩項用戶授權操作並核清三項回報：
+
+- **TASK-C 商店 DE SELinux 已修復（PASS）**：執行 `fix_market_de_selinux.py --serial c543703f --apply --confirm-relabel-market-de`，`/data/user_de/0/com.heytap.market` 與全部 11 個子項皆重標為 `u:object_r:privapp_data_file:s0:c512,c768`（`0/12` 不符、新 `dmesg` `priv_app_36.*app_data_file` AVC 歸 `0`、零資料遺失）。
+- **TASK-A 7/7 `del-app` 已補裝（PASS）**：因 ColorOS 攔截 shell `adb install` 彈出確認框，改以授權 root `pm install -r --user 0 /my_stock/del-app/...` 全部裝好；`install_delapps_dirty.py --check` 確認 `7/7 present, 7/7 installed in user 0`，`Melody` 三個 Provider 皆已註冊，**OPPO Enco X3 原生 Melody 介面已可正常使用**（盒 80%、L/R 100%、降噪／關閉／通透、雙連、Hi-Res、空間音頻、大師調音、黃金聽感）。
+- **Enco X3 裝置圖未載入**：非 ROM Bug；`Melody_WhitelistRepository` 連 `iot-earbuds-cn.heytapmobi.com` 解析到 `127.0.0.1` / `0.0.0.0:443`（區域網路 DNS `192.168.0.7` 過濾），切流動數據或放行域名即可載入。
+- **BUG-07 亮屏自動亮度未通過**：已定位根因為 `mLuxTable size=0`（見上方 Fix 9 待併入項）。
+- **BUG-14 4K 播放複檢**：`c2.qti.vp9.decoder` 已註冊 `rank: 256`、`3840x2160@60`、HDR `[2,3,4]`，YouTube 截圖上限 `1080p60` 實走 `c2.qti.avc.decoder`（疑 Fix 5 舊快取），待清 YouTube 快取／實測 Aperture 後置 4K 錄影確認。
 
 ## Fix 8 Final v2 實機上機記錄（已驗證開機）
 
@@ -125,6 +149,6 @@
 
 ## 4. 下一步行動
 
-1. **等待用戶明確授權**後再重啟進入 Fastboot 髒刷 `scratch\vili-fix8-final\super.img`（保留資料、不加 `-w`、不動高危分區、`boot`/`vendor_boot`/`vbmeta` 或基帶）。
+1. 目前已刷 Fix 8 Final v2，勿再刷首版 Fix 8 Final（有 VerifyError）。先按文首三項複檢處理，另跟進 Contacts 與 AudioX。
 2. 刷後用 `python tools/install_delapps_dirty.py --serial c543703f --check`、`python tools/check_battery_health.py --serial c543703f`、`python tools/fix_market_de_selinux.py --serial c543703f --check` 做只讀基線，經授權後才補裝缺項或重標商店 DE；驗收通訊錄深色模式、AudioFlinger、OplusBatteryService、`TheiaUtil` NPE、`DmtpClient` AVC、亮屏自動亮度、Enco X3 彈窗及全部既有功能回歸。
 3. 實機關鍵項目通過後，刷新 `built-baseline-v1` 再評估正式發布 `v1.0.0`。

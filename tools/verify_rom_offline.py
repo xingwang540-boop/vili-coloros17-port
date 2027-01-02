@@ -161,6 +161,54 @@ def check_init_core_before_hal(rc_text: str) -> tuple[int, int]:
     return pos_core, pos_hal
 
 
+def check_miuicamera(tree: Path, repo: Path, targets: list[str]) -> None:
+    import sys
+    sys.path.insert(0, str(repo / "tools"))
+    import fetch_patch_miuicamera as fpm
+
+    if "system" in targets:
+        cam_apk = tree / "system/system/priv-app/MiuiCamera/MiuiCamera.apk"
+        fpm.verify_patched_apk(cam_apk, verify_sig=True)
+        for lib_name in (*fpm.XIAOMI_LIBS.keys(), fpm.SHIM_NAME):
+            lp = tree / "system/system/lib64" / lib_name
+            if not lp.is_file():
+                raise SystemExit(f"FAIL: missing MiuiCamera lib {lp}")
+            if lib_name == fpm.SHIM_NAME:
+                fpm.verify_elf64_shim(lp)
+            else:
+                fpm.verify_xiaomi_so(lp, lib_name)
+        for rel in (
+            "system/system/etc/public.libraries-xiaomi.txt",
+            "system/system/etc/permissions/privapp-permissions-miuicamera.xml",
+            "system/system/etc/default-permissions/default-permissions-miuicamera.xml",
+            "system/system/etc/sysconfig/miuicamera-hiddenapi-package-whitelist.xml",
+        ):
+            cfg = tree / rel
+            if not cfg.is_file():
+                raise SystemExit(f"FAIL: missing MiuiCamera config {cfg}")
+            if cfg.suffix == ".xml":
+                ET.parse(cfg)
+        sbp_lines = (tree / "system/system/build.prop").read_text(encoding="utf-8", errors="ignore").splitlines()
+        if not any(l.startswith("persist.vendor.camera.privapp.list=") and "com.android.camera" in l for l in sbp_lines):
+            raise SystemExit("FAIL: system/build.prop missing com.android.camera in persist.vendor.camera.privapp.list")
+        if "ro.product.mod_device=vili_global" not in sbp_lines:
+            raise SystemExit("FAIL: system/build.prop missing ro.product.mod_device=vili_global")
+        print("  [PASS] system: MiuiCamera v6.7 APK, 5 ARM64 libs, XML configs & props verified")
+
+    if "vendor" in targets:
+        for png in fpm.LUT_PNGS:
+            pp = tree / "vendor/etc" / png
+            if not pp.is_file() or pp.stat().st_size == 0:
+                raise SystemExit(f"FAIL: missing or empty Leica LUT PNG {pp}")
+        vbp_lines = (tree / "vendor/build.prop").read_text(encoding="utf-8", errors="ignore").splitlines()
+        if not any(l.startswith("vendor.camera.aux.packagelist=") and "com.android.camera" in l for l in vbp_lines):
+            raise SystemExit("FAIL: vendor/build.prop missing com.android.camera in vendor.camera.aux.packagelist")
+        vfc_txt = (tree / "vendor/etc/selinux/vendor_file_contexts").read_text(encoding="utf-8", errors="ignore")
+        if not any("libmialgoengine" in l and "same_process_hal_file" in l for l in vfc_txt.splitlines()):
+            raise SystemExit("FAIL: vendor_file_contexts missing same_process_hal_file entry for libmialgoengine.so")
+        print(f"  [PASS] vendor: {len(fpm.LUT_PNGS)} Leica LUT PNGs, aux.packagelist & libmialgoengine sphal label verified")
+
+
 def check_boot_defaults(tree: Path, repo: Path, rc: str) -> None:
     script = tree / "product/etc/vili_boot_defaults.sh"
     source = (repo / "init/vili_boot_defaults.sh").read_bytes()
@@ -429,6 +477,8 @@ def main() -> None:
         ):
             if req_zz not in zz_lines:
                 raise SystemExit(f"FAIL: product/etc/init/zz_vili_port.rc missing {req_zz!r}")
+        if not any(l.startswith("setprop persist.vendor.camera.privapp.list ") and "com.android.camera" in l for l in zz_lines):
+            raise SystemExit("FAIL: product/etc/init/zz_vili_port.rc missing com.android.camera in persist.vendor.camera.privapp.list")
         if any(l.startswith("class_start early_hal") for l in zz_lines):
             raise SystemExit("FAIL: product/etc/init/zz_vili_port.rc still has active class_start early_hal!")
         pbp_lines = (tree / "product/etc/build.prop").read_text(encoding="utf-8", errors="ignore").splitlines()
@@ -451,6 +501,9 @@ def main() -> None:
         if prod_cil.is_file():
             check_radio_sepolicy_redline(prod_cil)
         print("  [PASS] product: ViliFrameworkOverlay, ViliOplusFrameworkOverlay, zz_vili_port.rc, ro.logd.size=8M, traced vsock relay disabled & POL-01 redline verified")
+
+    if any(p in targets for p in ("system", "vendor")):
+        check_miuicamera(tree, repo, targets)
 
     print("=== ALL OFFLINE CHECKS PASSED ===")
 

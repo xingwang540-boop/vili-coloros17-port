@@ -389,14 +389,130 @@ PY
 fi
 
 echo "=== [4/10] Patch vendor HALs, framework jars, SurfaceFlinger, OplusPerf, and QSPM libs ==="
+MIUI_CAM_OUT="$WORK/miuicamera_out"
+if want_part "system" || want_part "vendor"; then
+    echo "  [MiuiCamera] Fetching, patching, compiling shim & signing Leica 6.7..."
+    rm -rf "$MIUI_CAM_OUT"
+    python3 "$REPO/tools/fetch_patch_miuicamera.py" \
+        --work-dir "$WORK/miuicamera" \
+        --out-dir "$MIUI_CAM_OUT" \
+        --shim-src "$REPO/camera/shims/libgui_shim_miuicamera.c"
+fi
 if want_part "vendor"; then
     python3 "$REPO/tools/patch_vili_vendor_hals.py" "$TREE/vendor"
     # META-01: drop any stale fs-verity sidecars next to patched vendor ELFs.
     rm -f "$TREE/vendor/bin/hw/vendor.qti.hardware.display.composer-service.fsv_meta" \
           "$TREE/vendor/lib/hw/"audio.primary.*.so.fsv_meta \
           "$TREE/vendor/lib64/hw/"audio.primary.*.so.fsv_meta
+
+    # Install 20 Leica LUT PNGs into vendor/etc/
+    VETC_CTX=$(getfattr -h -n security.selinux --only-values "$TREE/vendor/etc/thermal-camera.conf" 2>/dev/null | tr -d '\0' || true)
+    [ -n "$VETC_CTX" ] || VETC_CTX="u:object_r:vendor_configs_file:s0"
+    for png in "$MIUI_CAM_OUT/vendor/etc/"*.png; do
+        [ -f "$png" ] || continue
+        dst="$TREE/vendor/etc/$(basename "$png")"
+        install -o 0 -g 0 -m 0644 "$png" "$dst"
+        setfattr -h -n security.selinux -v "$VETC_CTX" "$dst"
+    done
+    echo "  + installed Leica LUT PNGs into vendor/etc/ (ctx=$VETC_CTX)"
+
+    # Append com.android.camera to vendor.camera.aux.packagelist preserving inode & xattr
+    VBP="$TREE/vendor/build.prop"
+    python3 - "$VBP" <<'PY'
+import sys, pathlib
+p = pathlib.Path(sys.argv[1])
+lines = p.read_text(encoding="utf-8", errors="ignore").splitlines()
+key = "vendor.camera.aux.packagelist"
+pkg = "com.android.camera"
+found = False
+out = []
+for l in lines:
+    if l.startswith(key + "="):
+        found = True
+        items = [x.strip() for x in l.split("=", 1)[1].split(",") if x.strip()]
+        if pkg not in items:
+            items.append(pkg)
+        out.append(f"{key}={','.join(items)}")
+    else:
+        out.append(l)
+if not found:
+    out.append(f"{key}={pkg}")
+with open(p, "r+", encoding="utf-8") as f:
+    f.write("\n".join(out) + "\n")
+    f.truncate()
+PY
+
+    # Label existing Xiaomi camera sphal libs as same_process_hal_file & update vendor_file_contexts
+    VFC="$TREE/vendor/etc/selinux/vendor_file_contexts"
+    python3 - "$TREE/vendor" "$REPO/camera/configs/vili_vendor_camera_sphal_libs.txt" "$VFC" <<'PY'
+import glob, os, pathlib, re, sys
+vendor_dir = pathlib.Path(sys.argv[1])
+pat_file = pathlib.Path(sys.argv[2])
+vfc_path = pathlib.Path(sys.argv[3])
+lib64_dir = vendor_dir / "lib64"
+matched: set[str] = set()
+for raw in pat_file.read_text(encoding="utf-8").splitlines():
+    pat = raw.strip()
+    if not pat or pat.startswith("#"):
+        continue
+    for hit in glob.glob(str(lib64_dir / pat)):
+        hp = pathlib.Path(hit)
+        if hp.is_file() or hp.is_symlink():
+            rel = hp.relative_to(lib64_dir).as_posix()
+            matched.add(rel)
+            os.setxattr(str(hp), b"security.selinux", b"u:object_r:same_process_hal_file:s0\x00", follow_symlinks=False)
+print(f"  + labeled {len(matched)} existing vendor/lib64 Xiaomi camera sphal libs as same_process_hal_file")
+
+lines = vfc_path.read_text(encoding="utf-8", errors="ignore").splitlines()
+existing_lhs = {l.split()[0] for l in lines if l.strip() and not l.strip().startswith("#")}
+added = 0
+for rel in sorted(matched):
+    esc = re.escape(rel)
+    lhs = f"/(vendor|odm)/lib(64)?/{esc}"
+    if lhs not in existing_lhs:
+        lines.append(f"{lhs} u:object_r:same_process_hal_file:s0")
+        existing_lhs.add(lhs)
+        added += 1
+if added:
+    with open(vfc_path, "r+", encoding="utf-8") as f:
+        f.write("\n".join(lines) + "\n")
+        f.truncate()
+print(f"  + appended {added} same_process_hal_file entries to vendor_file_contexts")
+PY
 fi
 if want_part "system"; then
+    # Install HyperOS 3 Leica Camera v6.7 APK, 5 ARM64 libs, and permission/public-lib configs
+    CAM_DIR="$TREE/system/system/priv-app/MiuiCamera"
+    rm -rf "$CAM_DIR/oat" "$CAM_DIR/MiuiCamera.apk.fsv_meta"
+    mkdir -p "$CAM_DIR"
+    install -o 0 -g 0 -m 0644 "$MIUI_CAM_OUT/system/priv-app/MiuiCamera/MiuiCamera.apk" "$CAM_DIR/MiuiCamera.apk"
+    chown 0:0 "$CAM_DIR"
+    chmod 755 "$CAM_DIR"
+    label_as "$CAM_DIR" system_file
+    label_as "$CAM_DIR/MiuiCamera.apk" system_file
+
+    LIB64_CTX=$(getfattr -h -n security.selinux --only-values "$TREE/system/system/lib64/libgui.so" 2>/dev/null | tr -d '\0' || true)
+    [ -n "$LIB64_CTX" ] || LIB64_CTX="u:object_r:system_lib_file:s0"
+    for so in "$MIUI_CAM_OUT/system/lib64/"*.so; do
+        dst="$TREE/system/system/lib64/$(basename "$so")"
+        install -o 0 -g 0 -m 0644 "$so" "$dst"
+        setfattr -h -n security.selinux -v "$LIB64_CTX" "$dst"
+    done
+    echo "  + installed MiuiCamera.apk and 5 ARM64 libs (ctx=$LIB64_CTX)"
+
+    mkdir -p "$TREE/system/system/etc/permissions" "$TREE/system/system/etc/default-permissions" "$TREE/system/system/etc/sysconfig"
+    for pair in \
+        "public.libraries-xiaomi.txt:etc/public.libraries-xiaomi.txt" \
+        "privapp-permissions-miuicamera.xml:etc/permissions/privapp-permissions-miuicamera.xml" \
+        "default-permissions-miuicamera.xml:etc/default-permissions/default-permissions-miuicamera.xml" \
+        "miuicamera-hiddenapi-package-whitelist.xml:etc/sysconfig/miuicamera-hiddenapi-package-whitelist.xml"; do
+        src_name="${pair%%:*}"; dst_rel="${pair#*:}"
+        dst="$TREE/system/system/$dst_rel"
+        install -o 0 -g 0 -m 0644 "$REPO/camera/configs/$src_name" "$dst"
+        label_as "$dst" system_file
+    done
+    echo "  + installed MiuiCamera permissions, default-permissions, sysconfig & public.libraries-xiaomi.txt"
+
     python3 "$REPO/tools/patch_oplus_services.py" "$TREE/system/system/framework/oplus-services.jar"
     rm -f "$TREE/system/system/framework/oat/"*/oplus-services.* "$TREE/system/system/framework/oplus-services.jar.fsv_meta"
 

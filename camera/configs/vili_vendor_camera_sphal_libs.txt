@@ -1,0 +1,42 @@
+# Xiaomi vili (SM8350) camera sphal libraries & DSP skeletons to label same_process_hal_file
+# Derived from aosp-vili/proprietary_vendor_xiaomi_camera sepolicy/vendor/file_contexts.
+# Patterns are matched relative to /vendor/lib64/ (glob supported). Only existing files are labeled.
+libalAILDC.so
+libalCFR.so
+libalhLDC.so
+libarcsoft_*.so
+libcalculator.so
+libcalculator_htp.so
+libc++_shared.so
+libhta.so
+libhta_hexagon_runtime_snpe.so
+libhvx_interface.so
+libmiai_portraitsupernight.so
+libmialgoengine.so
+libmialgo_*.so
+libmibokeh_*.so
+libmiocr.so
+libmiStereoFactoryRemapLib.so
+libmpbase.so
+libPlatformValidatorShared.so
+libQnnHtp*.so
+librelight_only.so
+libsdk_sr.so
+libSNPE.so
+libSnpe*.so
+libsnpe_*.so
+libst_sr_models.so
+libxmi_*.so
+libxml2_vendor.so
+lib_denoiser3.so
+libcamerapostproc.so
+libcamera_dirty.so
+libcamera_nn_stub.so
+libcamera_scene.so
+libcamera_scene_dxo.so
+libcom.xiaomi.*.so
+rfsa/adsp/libcalculator_skel.so
+rfsa/adsp/libmialgo_*_skel.so
+rfsa/adsp/libQnnHtp*_skel.so
+rfsa/adsp/libSnpe*_skel.so
+rfsa/adsp/libsnpe_*_skel.so

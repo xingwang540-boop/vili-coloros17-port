@@ -34,6 +34,9 @@ on post-fs-data
     setprop persist.vendor.sensors.on_change_sample_period true
     setprop persist.vendor.sensors.sync_request true
     setprop persist.vendor.sensors.enable.mag_filter true
+    # Ensure Xiaomi CamX HAL grants MiuiCamera privileged/multi-lens access even after dirty flash
+    setprop persist.vendor.camera.privapp.list com.oneplus.camera,com.oppo.camera,com.oplus.engineercamera,com.oplus.camera,com.android.camera
+    setprop persist.camera.privapp.list com.oneplus.camera,com.oppo.camera,com.oplus.engineercamera,com.oplus.camera,com.android.camera
 
 on boot
     write /metadata/vili_port_stage boot
