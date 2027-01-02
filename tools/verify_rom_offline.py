@@ -124,6 +124,28 @@ def check_cne_boot(tree: Path, repo: Path, rc: str) -> None:
     print("  [PASS] CNE boot hook, script and vendor APKs")
 
 
+def check_boot_defaults(tree: Path, repo: Path, rc: str) -> None:
+    script = tree / "product/etc/vili_boot_defaults.sh"
+    source = (repo / "init/vili_boot_defaults.sh").read_bytes()
+    if script.is_symlink() or script.read_bytes() != source or b"\r" in source:
+        raise SystemExit("FAIL: vili_boot_defaults.sh mismatch or CRLF")
+    st = script.stat()
+    label = os.getxattr(script, "security.selinux").rstrip(b"\0")
+    if (st.st_uid, st.st_gid, st.st_mode & 0o7777, label) != (0, 0, 0o644, b"u:object_r:system_file:s0"):
+        raise SystemExit("FAIL: vili_boot_defaults.sh ownership, mode or SELinux label")
+    hook = "exec_background u:r:shell:s0 shell shell -- /system/bin/sh /product/etc/vili_boot_defaults.sh --apply"
+    section, hooks = "", []
+    for line in rc.splitlines():
+        line = line.strip()
+        if line.startswith(("on ", "service ")):
+            section = line
+        if line and not line.startswith("#") and "vili_boot_defaults.sh" in line:
+            hooks.append((section, line))
+    if hooks != [("on property:sys.boot_completed=1", hook)]:
+        raise SystemExit("FAIL: missing, duplicate or misplaced vili_boot_defaults.sh boot hook")
+    print("  [PASS] vili_boot_defaults.sh hook and script verified")
+
+
 def main() -> None:
     args = sys.argv[1:]
     targets = list(PARTITIONS)
@@ -321,6 +343,7 @@ def main() -> None:
         zz_rc = tree / "product/etc/init/zz_vili_port.rc"
         zz_text = zz_rc.read_text(encoding="utf-8")
         check_cne_boot(tree, repo, zz_text)
+        check_boot_defaults(tree, repo, zz_text)
         zz_lines = [l.strip() for l in zz_text.splitlines()]
         for req_zz in (
             "setprop vendor.fingerprint.aidl.support 0",

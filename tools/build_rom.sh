@@ -439,6 +439,10 @@ if want_part "product"; then
     # BUG-11: keep the signed vendor APK and its JNI dependencies in place.
     install -o 0 -g 0 -m 0644 "$REPO/init/vili_cne_network.sh" "$TREE/product/etc/vili_cne_network.sh"
     label_as "$TREE/product/etc/vili_cne_network.sh" system_file
+
+    # TASK-1: seed missing ColorOS dark mode default so Contacts NightModeUtils never recurses.
+    install -o 0 -g 0 -m 0644 "$REPO/init/vili_boot_defaults.sh" "$TREE/product/etc/vili_boot_defaults.sh"
+    label_as "$TREE/product/etc/vili_boot_defaults.sh" system_file
 fi
 
 echo "=== [6/10] Patch build.prop identity, centered cutout, 120Hz, and feature XMLs ==="
