@@ -1,6 +1,6 @@
 # HANDOFF.md — Xiaomi 11T Pro (`vili`) ColorOS 17 Port
 
-> 更新於 2027-01-02 18:45 HKT。**Fix 8 Final（基於 Fix 8 `6089d3d` 整合追加任務 `TASK-A`–`TASK-I`）** 已完成全部程式碼與離線測試，準備觸發單次 Option B 增量 CI（`targets=system,system_ext,product`）並獨立保存至 `scratch\vili-fix8-final\`。**回退版本保留**：`scratch\vili-fix8\super.img`（CI `53282028617`，SHA-256 `88be9aa8...`）、`vili-fix7`、`vili-fix6` 均完好未覆蓋。實機 `c543703f` 仍為 Fix 6（`82e3fd5`），尚未授權刷機。
+> 更新於 2027-01-02 19:16 HKT。**Fix 8 Final（基於 Fix 8 `6089d3d` 整合追加任務 `TASK-A`–`TASK-I`，`96b0706`）** 已通過 **[CI Run 53286567107](https://github.com/xingwang540-boop/vili-coloros17-port/actions/runs/53286567107)**（24m25s），並已下載校驗 `super.img` 至獨立 `scratch\vili-fix8-final\` 目錄。**回退版本保留**：`scratch\vili-fix8\super.img`（CI `53282028617`，SHA-256 `88be9aa8...`）、`vili-fix7`、`vili-fix6` 均完好未覆蓋。實機 `c543703f` 仍為 Fix 6（`82e3fd5`），尚未授權刷機。
 
 ## Fix 8 Final 額外整合（基於 Fix 8 `6089d3d`）
 
@@ -29,7 +29,13 @@
 - **`a11a255`（TASK-5，Oplus ICharger 查詢風暴）**：`tools/patch_oplus_services.py` 新增第 5 號補丁短路 `OplusBatteryServiceFeature.ensureConnect()Z` → `return false`（目標消除舊版 20,760× `getIChargerService fail`），保留小米標準 `power_supply` 安全充電與溫控。
 - **`3136e25`（TASK-8，髒刷 `del-app` 補裝工具）**：新增 `tools/install_delapps_dirty.py`（已於 Fix 8 Final `aaabf0a` 修正兩個套件名並加入純 Python AXML 解析與離線單元測試）。
 - **`3da090d`（TASK-10，工具與腳本防呆加固）**：一次修復 `BUILD-01`、`XML-01`、`META-01/02`（`build_rom.sh`）、`OTA-03`（`oplus-ota`、`download_donor.py`）、`ELF-01/02`（`patch_vili_vendor_hals.py`）、`ELF-03`/`AUDIT-01`（`patch_qspm_waits.py`）、`INIT-01/02`/`RRO-01`/`AUDIT-03`/`META-01`/`POL-01`（`verify_rom_offline.py`）、`FLASH-02/03`（`flash_helper.ps1`）。
-- **Fix 8 CI 狀態（已完成並核驗）**：
+- **Fix 8 Final CI 成品與校驗（`dev-test-v1`，推薦刷入目標）**：
+  - [CI Run 53286567107](https://github.com/xingwang540-boop/vili-coloros17-port/actions/runs/53286567107) **SUCCESS**（24m25s），`BUILD_REVISION.txt` = `source_rev=96b070655d933d7ffcdb2b8a46777ed9508f6e75`。
+  - 本機路徑：`C:\Users\Andy\.gemini\antigravity\brain\6e12d7ff-e8e8-4016-bd7c-cac779735c53\scratch\vili-fix8-final\super.img`（`vili-fix6` / `vili-fix7` / `vili-fix8` 回退備份均完好保留）。
+  - 大小：`7,908,359,228 B`（`7.365 GiB`）；SHA-256：`e2ee116888fdb39e49a4120152cd2159282b48ff95cf98a75a9c1a894a7c4819`（4 分卷與完整映像皆校驗相符）。
+  - Sparse header：`magic=0xed26ff3a` v1.0、`blk_sz=4096`、`total_blks=2,228,224`、`total_chunks=238`、展開 `9,126,805,504 B`；**TOTAL 7,542.2 / 8,683.2 MiB（餘量 1,141.0 MiB）**。
+  - 全套 7 個 `oplus-services.jar` 補丁、`Verify 1/6–6/6`（含 `audioeffect_support` 保留、`audiox_support`/`effect.combined` 停用、`vili_boot_defaults.sh`、`POL-01`）、`secilc -c 31/32/33`、`fsck.erofs` 全數 PASS。
+- **Fix 8 歷史回退版本（`dev-test-v1` 前一版，保留不覆蓋）**：
   - 首輪 [Run 53279534354](https://github.com/xingwang540-boop/vili-coloros17-port/actions/runs/53279534354) 建置驗證通過，dev-test 發布遇 GitHub Releases API 臨時 HTTP 500。
   - 補上重試退避保護 `0f396f8` 後，**[Run 53282028617](https://github.com/xingwang540-boop/vili-coloros17-port/actions/runs/53282028617) SUCCESS**（24m55s），`BUILD_REVISION.txt` = `source_rev=0f396f8464f3c2d471cebee0cee7ddbc699617d3`。
   - 本機路徑：`C:\Users\Andy\.gemini\antigravity\brain\6e12d7ff-e8e8-4016-bd7c-cac779735c53\scratch\vili-fix8\super.img`（`vili-fix6`、`vili-fix7` 備份均完好保留）。
@@ -104,7 +110,6 @@
 
 ## 4. 下一步行動
 
-1. 推送 Fix 8 Final 並觸發單次 Option B 增量 CI（`targets=system,system_ext,product`），下載並核驗至獨立 `scratch\vili-fix8-final\super.img`（保留 `vili-fix8`/`vili-fix7`/`vili-fix6` 作回退）。
-2. **等待用戶明確授權**後再重啟進入 Fastboot 髒刷 `scratch\vili-fix8-final\super.img`（保留資料、不加 `-w`、不動高危分區、`boot`/`vendor_boot`/`vbmeta` 或基帶）。
-3. 刷後用 `python tools/install_delapps_dirty.py --serial c543703f --check`、`python tools/check_battery_health.py --serial c543703f`、`python tools/fix_market_de_selinux.py --serial c543703f --check` 做只讀基線，經授權後才補裝或重標商店 DE；驗收通訊錄深色模式、AudioFlinger、OplusBatteryService、`TheiaUtil` NPE、`DmtpClient` AVC、亮屏自動亮度、Enco X3 彈窗及全部既有功能回歸。
-4. 實機關鍵項目通過後，刷新 `built-baseline-v1` 再評估正式發布 `v1.0.0`。
+1. **等待用戶明確授權**後再重啟進入 Fastboot 髒刷 `scratch\vili-fix8-final\super.img`（保留資料、不加 `-w`、不動高危分區、`boot`/`vendor_boot`/`vbmeta` 或基帶）。
+2. 刷後用 `python tools/install_delapps_dirty.py --serial c543703f --check`、`python tools/check_battery_health.py --serial c543703f`、`python tools/fix_market_de_selinux.py --serial c543703f --check` 做只讀基線，經授權後才補裝缺項或重標商店 DE；驗收通訊錄深色模式、AudioFlinger、OplusBatteryService、`TheiaUtil` NPE、`DmtpClient` AVC、亮屏自動亮度、Enco X3 彈窗及全部既有功能回歸。
+3. 實機關鍵項目通過後，刷新 `built-baseline-v1` 再評估正式發布 `v1.0.0`。
