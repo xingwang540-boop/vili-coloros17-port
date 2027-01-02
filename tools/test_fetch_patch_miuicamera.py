@@ -11,6 +11,8 @@ import zipfile
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import build_camera_ksu_module as bcm  # noqa: E402
+import dexmethod as dm  # noqa: E402
 import fetch_patch_miuicamera as fpm  # noqa: E402
 import patch_vili_system as pvs  # noqa: E402
 
@@ -98,7 +100,9 @@ class TestFetchPatchMiuiCamera(unittest.TestCase):
                 hits = [l for l in out1.splitlines() if l.startswith(key)]
                 self.assertEqual(len(hits), 1)
                 self.assertIn("com.android.camera", hits[0])
-                self.assertIn("com.oneplus.camera", hits[0])
+                val = hits[0].split("=", 1)[1]
+                self.assertLessEqual(len(val), pvs.PROP_VALUE_MAX)
+                self.assertIn("com.oneplus.camera", val)
             for req in (
                 "ro.com.google.lens.oem_camera_package=com.android.camera",
                 "ro.miui.notch=1",
@@ -112,6 +116,59 @@ class TestFetchPatchMiuiCamera(unittest.TestCase):
             pvs.patch(sys_dir, check=False)
             out2 = (sys_dir / "build.prop").read_text(encoding="utf-8")
             self.assertEqual(out1, out2)
+
+    def test_patch_vili_system_prunes_legacy_and_rejects_unprunable(self) -> None:
+        donor_95 = (
+            "persist.vendor.camera.privapp.list="
+            "com.oneplus.camera,com.oppo.camera,com.oplus.engineercamera,com.oplus.camera\n"
+        )
+        patched = pvs.camera_prop(donor_95)
+        line = next(l for l in patched.splitlines() if l.startswith("persist.vendor.camera.privapp.list="))
+        val = line.split("=", 1)[1]
+        self.assertLessEqual(len(val), pvs.PROP_VALUE_MAX)
+        self.assertIn("com.oplus.camera", val)
+        self.assertIn("com.oplus.engineercamera", val)
+        self.assertIn("com.android.camera", val)
+        self.assertEqual(pvs.camera_prop(patched), patched)
+
+        unprunable = (
+            "persist.vendor.camera.privapp.list="
+            + "com.example.very.long.camera.package.name.alpha,"
+            + "com.example.very.long.camera.package.name.beta\n"
+        )
+        with self.assertRaises(ValueError):
+            pvs.camera_prop(unprunable)
+
+    def test_verify_munch_algoup_dex_rejects_unpatched_and_accepts_patched(self) -> None:
+        apk = CACHED_AUDIT_DIR / "MiuiCamera_sky_v67.apk"
+        if not apk.is_file():
+            self.skipTest(f"Cached APK not present: {apk}")
+        with zipfile.ZipFile(apk, "r") as z:
+            c12_raw = z.read("classes12.dex")
+        with self.assertRaises(ValueError):
+            fpm.verify_munch_algoup_dex(c12_raw)
+        parsed = dm.Dex(c12_raw)
+        matches = list(parsed.find("Lcom/mi/device/Munch;", "R7", "()Z"))
+        self.assertEqual(len(matches), 1)
+        off, size, _proto = matches[0]
+        self.assertEqual(size, 4)
+        self.assertEqual(struct.unpack_from("<2H", c12_raw, off), (0x0012, 0x000F))
+        buf = bytearray(c12_raw)
+        struct.pack_into("<H", buf, off, 0x1012)
+        dm.fix_header(buf)
+        fpm.verify_munch_algoup_dex(bytes(buf))
+
+    def test_ksu_module_constants_v2(self) -> None:
+        self.assertIn("version=v6.7.0002800-vili-test2", bcm.MODULE_PROP.splitlines())
+        bcm.validate_system_prop(bcm.SYSTEM_PROP)
+        for line in bcm.SYSTEM_PROP.splitlines():
+            s = line.strip()
+            if s and not s.startswith("#"):
+                _k, v = s.split("=", 1)
+                self.assertLessEqual(len(v), 91)
+        self.assertIn("vendor_persist_camera_prop", bcm.SEPOLICY_RULE)
+        for stale in ("priv_app_34", "priv_app_35", "priv_app_37"):
+            self.assertNotIn(stale, bcm.SEPOLICY_RULE)
 
     def test_verify_apk_rejects_missing_file(self) -> None:
         with self.assertRaises(ValueError):

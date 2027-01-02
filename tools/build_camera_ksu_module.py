@@ -18,8 +18,8 @@ import fetch_patch_miuicamera as fpm  # noqa: E402
 MODULE_PROP = """\
 id=vili_leica_cam_test
 name=Xiaomi 11T Pro (vili) Leica Camera v6.7 Test
-version=v6.7.0002800-vili-test1
-versionCode=670002801
+version=v6.7.0002800-vili-test2
+versionCode=670002802
 author=vili-coloros17-port
 description=Reversible SukiSU/KernelSU live test module for HyperOS 3 Leica Camera v6.7 on ColorOS 17 (keeps Aperture intact).
 """
@@ -53,9 +53,11 @@ set_perm "$MODPATH/global_mount.sh" 0 0 0755
 ui_print "- Installed vili Leica Camera v6.7 test module (Aperture kept intact)"
 """
 
+PROP_VALUE_MAX = 91
+
 SYSTEM_PROP = """\
-persist.vendor.camera.privapp.list=com.oneplus.camera,com.oppo.camera,com.oplus.engineercamera,com.oplus.camera,com.android.camera
-persist.camera.privapp.list=com.oneplus.camera,com.oppo.camera,com.oplus.engineercamera,com.oplus.camera,com.android.camera
+persist.vendor.camera.privapp.list=com.oplus.camera,com.oplus.engineercamera,com.android.camera
+persist.camera.privapp.list=com.oplus.camera,com.oplus.engineercamera,com.android.camera
 vendor.camera.aux.packagelist=com.snapchat.android,org.lineageos.aperture,org.lineageos.aperture.dev,com.android.camera
 ro.com.google.lens.oem_camera_package=com.android.camera
 ro.miui.notch=1
@@ -67,10 +69,7 @@ ro.miui.ui.version.name=V816
 SEPOLICY_RULE = """\
 # Live SukiSU/KernelSU SELinux rules for HyperOS 3 Leica Camera v6.7 test module on vili ColorOS 17
 allow priv_app vendor_hal_camerapostproc_xiaomi_hwservice hwservice_manager { find }
-allow priv_app_34 vendor_hal_camerapostproc_xiaomi_hwservice hwservice_manager { find }
-allow priv_app_35 vendor_hal_camerapostproc_xiaomi_hwservice hwservice_manager { find }
 allow priv_app_36 vendor_hal_camerapostproc_xiaomi_hwservice hwservice_manager { find }
-allow priv_app_37 vendor_hal_camerapostproc_xiaomi_hwservice hwservice_manager { find }
 allow platform_app vendor_hal_camerapostproc_xiaomi_hwservice hwservice_manager { find }
 allow platform_app_36 vendor_hal_camerapostproc_xiaomi_hwservice hwservice_manager { find }
 
@@ -79,25 +78,10 @@ allow hal_camera_default priv_app binder { call transfer }
 allow priv_app hal_camera_default fd { use }
 allow hal_camera_default priv_app fd { use }
 
-allow priv_app_34 hal_camera_default binder { call transfer }
-allow hal_camera_default priv_app_34 binder { call transfer }
-allow priv_app_34 hal_camera_default fd { use }
-allow hal_camera_default priv_app_34 fd { use }
-
-allow priv_app_35 hal_camera_default binder { call transfer }
-allow hal_camera_default priv_app_35 binder { call transfer }
-allow priv_app_35 hal_camera_default fd { use }
-allow hal_camera_default priv_app_35 fd { use }
-
 allow priv_app_36 hal_camera_default binder { call transfer }
 allow hal_camera_default priv_app_36 binder { call transfer }
 allow priv_app_36 hal_camera_default fd { use }
 allow hal_camera_default priv_app_36 fd { use }
-
-allow priv_app_37 hal_camera_default binder { call transfer }
-allow hal_camera_default priv_app_37 binder { call transfer }
-allow priv_app_37 hal_camera_default fd { use }
-allow hal_camera_default priv_app_37 fd { use }
 
 allow platform_app hal_camera_default binder { call transfer }
 allow hal_camera_default platform_app binder { call transfer }
@@ -110,59 +94,43 @@ allow platform_app_36 hal_camera_default fd { use }
 allow hal_camera_default platform_app_36 fd { use }
 
 allow priv_app vendor_camera_prop file { getattr map open read }
-allow priv_app_34 vendor_camera_prop file { getattr map open read }
-allow priv_app_35 vendor_camera_prop file { getattr map open read }
 allow priv_app_36 vendor_camera_prop file { getattr map open read }
-allow priv_app_37 vendor_camera_prop file { getattr map open read }
 allow platform_app vendor_camera_prop file { getattr map open read }
 allow platform_app_36 vendor_camera_prop file { getattr map open read }
 
+allow priv_app vendor_persist_camera_prop file { getattr map open read }
+allow priv_app_36 vendor_persist_camera_prop file { getattr map open read }
+allow platform_app vendor_persist_camera_prop file { getattr map open read }
+allow platform_app_36 vendor_persist_camera_prop file { getattr map open read }
+
 allow priv_app vendor_camera_data_file dir { append map open read write search add_name remove_name getattr }
-allow priv_app_34 vendor_camera_data_file dir { append map open read write search add_name remove_name getattr }
-allow priv_app_35 vendor_camera_data_file dir { append map open read write search add_name remove_name getattr }
 allow priv_app_36 vendor_camera_data_file dir { append map open read write search add_name remove_name getattr }
-allow priv_app_37 vendor_camera_data_file dir { append map open read write search add_name remove_name getattr }
 allow platform_app vendor_camera_data_file dir { append map open read write search add_name remove_name getattr }
 allow platform_app_36 vendor_camera_data_file dir { append map open read write search add_name remove_name getattr }
 
 allow priv_app vendor_camera_data_file file { getattr open read write create setattr unlink }
-allow priv_app_34 vendor_camera_data_file file { getattr open read write create setattr unlink }
-allow priv_app_35 vendor_camera_data_file file { getattr open read write create setattr unlink }
 allow priv_app_36 vendor_camera_data_file file { getattr open read write create setattr unlink }
-allow priv_app_37 vendor_camera_data_file file { getattr open read write create setattr unlink }
 allow platform_app vendor_camera_data_file file { getattr open read write create setattr unlink }
 allow platform_app_36 vendor_camera_data_file file { getattr open read write create setattr unlink }
 
 allow priv_app adsprpcd_file dir { open read search }
-allow priv_app_34 adsprpcd_file dir { open read search }
-allow priv_app_35 adsprpcd_file dir { open read search }
 allow priv_app_36 adsprpcd_file dir { open read search }
-allow priv_app_37 adsprpcd_file dir { open read search }
 allow platform_app adsprpcd_file dir { open read search }
 allow platform_app_36 adsprpcd_file dir { open read search }
 
 allow priv_app vendor_xdsp_device chr_file { ioctl open read write getattr }
-allow priv_app_34 vendor_xdsp_device chr_file { ioctl open read write getattr }
-allow priv_app_35 vendor_xdsp_device chr_file { ioctl open read write getattr }
 allow priv_app_36 vendor_xdsp_device chr_file { ioctl open read write getattr }
-allow priv_app_37 vendor_xdsp_device chr_file { ioctl open read write getattr }
 allow platform_app vendor_xdsp_device chr_file { ioctl open read write getattr }
 allow platform_app_36 vendor_xdsp_device chr_file { ioctl open read write getattr }
 
 allow priv_app vendor_qdsp_device chr_file { ioctl open read write getattr }
-allow priv_app_34 vendor_qdsp_device chr_file { ioctl open read write getattr }
-allow priv_app_35 vendor_qdsp_device chr_file { ioctl open read write getattr }
 allow priv_app_36 vendor_qdsp_device chr_file { ioctl open read write getattr }
-allow priv_app_37 vendor_qdsp_device chr_file { ioctl open read write getattr }
 allow platform_app vendor_qdsp_device chr_file { ioctl open read write getattr }
 allow platform_app_36 vendor_qdsp_device chr_file { ioctl open read write getattr }
 
 # KSU TEST-ONLY (NEVER add to ROM CIL): Fix 8 read-only EROFS /vendor still labels libmialgoengine.so as vendor_file.
 allow priv_app vendor_file file { getattr map open read execute }
-allow priv_app_34 vendor_file file { getattr map open read execute }
-allow priv_app_35 vendor_file file { getattr map open read execute }
 allow priv_app_36 vendor_file file { getattr map open read execute }
-allow priv_app_37 vendor_file file { getattr map open read execute }
 allow platform_app vendor_file file { getattr map open read execute }
 allow platform_app_36 vendor_file file { getattr map open read execute }
 """
@@ -175,11 +143,17 @@ PATH=/data/adb/ksu/bin:/data/adb/magisk:$PATH
 touch "$MODDIR/skip_mount" 2>/dev/null
 touch "$MODDIR/skip_mountify" 2>/dev/null
 
-# Ensure persisted camera allowlists always include com.android.camera for this live test.
+# Ensure persisted and runtime camera properties apply cleanly for this live test (all <= 91 chars).
 RESETPROP=/data/adb/ksu/bin/resetprop
 if [ -x "$RESETPROP" ]; then
-    "$RESETPROP" -n persist.vendor.camera.privapp.list "com.oneplus.camera,com.oppo.camera,com.oplus.engineercamera,com.oplus.camera,com.android.camera"
-    "$RESETPROP" -n persist.camera.privapp.list "com.oneplus.camera,com.oppo.camera,com.oplus.engineercamera,com.oplus.camera,com.android.camera"
+    "$RESETPROP" -n persist.vendor.camera.privapp.list "com.oplus.camera,com.oplus.engineercamera,com.android.camera"
+    "$RESETPROP" -n persist.camera.privapp.list "com.oplus.camera,com.oplus.engineercamera,com.android.camera"
+    "$RESETPROP" -n vendor.camera.aux.packagelist "com.snapchat.android,org.lineageos.aperture,org.lineageos.aperture.dev,com.android.camera"
+    "$RESETPROP" -n ro.com.google.lens.oem_camera_package "com.android.camera"
+    "$RESETPROP" -n ro.miui.notch "1"
+    "$RESETPROP" -n ro.product.mod_device "vili_global"
+    "$RESETPROP" -n ro.miui.ui.version.code "816"
+    "$RESETPROP" -n ro.miui.ui.version.name "V816"
 fi
 
 if [ -f "$MODDIR/global_mount.sh" ]; then
@@ -324,7 +298,22 @@ def write_file_entry(
     zout.writestr(zi, src.read_bytes())
 
 
+def validate_system_prop(text: str) -> None:
+    for line in text.splitlines():
+        stripped = line.strip()
+        if not stripped or stripped.startswith("#"):
+            continue
+        if "=" not in stripped:
+            raise ValueError(f"Invalid system.prop line: {line!r}")
+        key, val = stripped.split("=", 1)
+        if len(val) > PROP_VALUE_MAX:
+            raise ValueError(
+                f"system.prop {key} exceeds PROP_VALUE_MAX ({len(val)} > {PROP_VALUE_MAX}): {val!r}"
+            )
+
+
 def build_module_zip(repo_root: Path, cam_out: Path, output_zip: Path) -> None:
+    validate_system_prop(SYSTEM_PROP)
     cam_apk = cam_out / "system" / "priv-app" / "MiuiCamera" / "MiuiCamera.apk"
     fpm.verify_patched_apk(cam_apk, verify_sig=True)
 

@@ -231,6 +231,27 @@ def verify_dex_checksums(dex: bytes, label: str = "dex") -> None:
         raise ValueError(f"{label}: DEX Adler-32 checksum mismatch")
 
 
+def verify_munch_algoup_dex(dex: bytes) -> None:
+    parsed = dm.Dex(dex)
+    expectations = {
+        "R7": ((0x1012, 0x000F), "isSupportAlgoUp=true"),
+        "o5": ((0x0012, 0x000F), "MIVI2=false"),
+        "s5": ((0x1012, 0x000F), "Macro=true"),
+    }
+    for meth_name, (want_words, desc) in expectations.items():
+        matches = list(parsed.find("Lcom/mi/device/Munch;", meth_name, "()Z"))
+        if len(matches) != 1:
+            raise ValueError(f"classes12.dex: expected 1 Munch->{meth_name}()Z method, found {len(matches)}")
+        off, size, _proto = matches[0]
+        if size != 4:
+            raise ValueError(f"classes12.dex: Munch->{meth_name}()Z ({desc}) unexpected code size={size}")
+        got_words = struct.unpack_from("<2H", dex, off)
+        if got_words != want_words:
+            raise ValueError(
+                f"classes12.dex: Munch->{meth_name}()Z ({desc}) expected {want_words!r}, got {got_words!r}"
+            )
+
+
 def _find_ldw_a_m_patch_offset(dex: bytes, off: int, size: int) -> tuple[int, str]:
     """Locate the `if-eqz v1, +14` guarding `new-instance v1, Lcom/mi/device/Munch;` in LDw/a;->m."""
     parsed = dm.Dex(dex)
@@ -316,7 +337,13 @@ def patch_classes12_dex(dex: bytes, work_dir: Path) -> bytes:
     cnt_uhd = munch_txt.count(f'"{OLD_ULTRA_HD}"')
     if cnt_uhd != 1:
         raise ValueError(f"Munch.smali: expected 1 occurrence of \"{OLD_ULTRA_HD}\", found {cnt_uhd}")
-    munch_smali.write_text(munch_txt.replace(f'"{OLD_ULTRA_HD}"', f'"{NEW_ULTRA_HD}"', 1), encoding="utf-8")
+    munch_txt = munch_txt.replace(f'"{OLD_ULTRA_HD}"', f'"{NEW_ULTRA_HD}"', 1)
+
+    r7_re = re.compile(r"(\.method\s+public\s+R7\(\)Z\b.*?const/4\s+v0,\s+0x)0(\b.*?\.end\s+method)", re.S)
+    munch_txt, r7_count = r7_re.subn(r"\g<1>1\g<2>", munch_txt)
+    if r7_count != 1:
+        raise ValueError(f"Munch.smali: expected 1 R7()Z const/4 v0, 0x0 block, found {r7_count}")
+    munch_smali.write_text(munch_txt, encoding="utf-8")
 
     patch_dir = smali_dir / "com" / "leicamod" / "patch"
     if not patch_dir.is_dir():
@@ -342,7 +369,8 @@ def patch_classes12_dex(dex: bytes, work_dir: Path) -> bytes:
         if bad in patched:
             raise ValueError(f"classes12_patched.dex: still contains forbidden literal {bad!r}")
     verify_dex_checksums(patched, "classes12.dex")
-    print(f"  [PASS] classes12.dex patched (UltraHD {OLD_ULTRA_HD}->{NEW_ULTRA_HD}, watermark '{OLD_DEVICE_WM}'->'{NEW_DEVICE_WM}' x{wm_replaced})")
+    verify_munch_algoup_dex(patched)
+    print(f"  [PASS] classes12.dex patched (AlgoUp(R7)=1, UltraHD {OLD_ULTRA_HD}->{NEW_ULTRA_HD}, watermark '{OLD_DEVICE_WM}'->'{NEW_DEVICE_WM}' x{wm_replaced})")
     return patched
 
 
@@ -363,13 +391,14 @@ def verify_patched_apk(apk_path: Path, verify_sig: bool = True) -> None:
         print(f"  [PASS] {apk_path.name} classes2.dex: {msg}")
         c12 = z.read("classes12.dex")
         verify_dex_checksums(c12, "classes12.dex")
+        verify_munch_algoup_dex(c12)
         for req in (NEW_ULTRA_HD.encode(), NEW_DEVICE_WM.encode()):
             if req not in c12:
                 raise ValueError(f"{apk_path.name} classes12.dex: missing {req!r}")
         for bad in (OLD_ULTRA_HD.encode(), OLD_DEVICE_WM.encode()):
             if bad in c12:
                 raise ValueError(f"{apk_path.name} classes12.dex: still contains {bad!r}")
-        print(f"  [PASS] {apk_path.name} classes12.dex: UltraHD={NEW_ULTRA_HD}, WM={NEW_DEVICE_WM}")
+        print(f"  [PASS] {apk_path.name} classes12.dex: AlgoUp(R7)=1, UltraHD={NEW_ULTRA_HD}, WM={NEW_DEVICE_WM}")
 
     if verify_sig and shutil.which("apksigner"):
         subprocess.run(["apksigner", "verify", "--verbose", str(apk_path)], check=True, stdout=subprocess.DEVNULL)

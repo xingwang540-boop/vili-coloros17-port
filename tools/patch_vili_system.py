@@ -9,6 +9,8 @@ PACKAGE = "com.qualcomm.qti.cne"
 PERMISSION = "android.permission.CONNECTIVITY_USE_RESTRICTED_NETWORKS"
 CODEC = "debug.stagefright.ccodec"
 MIUI_CAMERA_PKG = "com.android.camera"
+PROP_VALUE_MAX = 91
+PRUNE_LEGACY_CAMERA_PKGS = ("com.oneplus.camera", "com.oppo.camera")
 CAMERA_LIST_KEYS = (
     "persist.vendor.camera.privapp.list",
     "persist.camera.privapp.list",
@@ -51,12 +53,14 @@ def codec_prop(text: str) -> str:
 
 
 def camera_prop(text: str) -> str:
-    text = codec_prop(text)
+    assignment = re.compile(r"^\s*debug\.stagefright\.ccodec\s*\??=")
     fixed_keys = {k for k, _ in MIUI_CAMERA_FIXED_PROPS}
     list_key_set = set(CAMERA_LIST_KEYS)
     seen_lists: set[str] = set()
     out: list[str] = []
     for raw in text.splitlines():
+        if assignment.match(raw) or raw.strip() == "#Property to enable Codec2 for audio and OMX for Video":
+            continue
         if "=" in raw and not raw.lstrip().startswith("#"):
             key, val = raw.split("=", 1)
             k = key.strip()
@@ -66,16 +70,30 @@ def camera_prop(text: str) -> str:
                 if k in seen_lists:
                     continue
                 seen_lists.add(k)
-                items = [x.strip() for x in val.split(",") if x.strip()]
+                items = list(dict.fromkeys(x.strip() for x in val.split(",") if x.strip()))
                 if MIUI_CAMERA_PKG not in items:
                     items.append(MIUI_CAMERA_PKG)
-                out.append(f"{k}={','.join(items)}")
+                joined = ",".join(items)
+                if len(joined) > PROP_VALUE_MAX:
+                    for legacy in PRUNE_LEGACY_CAMERA_PKGS:
+                        if legacy in items and len(joined) > PROP_VALUE_MAX:
+                            items.remove(legacy)
+                            joined = ",".join(items)
+                if len(joined) > PROP_VALUE_MAX:
+                    raise ValueError(f"{k} exceeds PROP_VALUE_MAX ({len(joined)} > {PROP_VALUE_MAX}): {joined}")
+                out.append(f"{k}={joined}")
                 continue
         out.append(raw)
+    out = [l for l in out]
+    while out and out[-1] == "":
+        out.pop()
     for k in CAMERA_LIST_KEYS:
         if k not in seen_lists:
             out.append(f"{k}={MIUI_CAMERA_PKG}")
+    out.append(f"{CODEC}=4")
     for k, v in MIUI_CAMERA_FIXED_PROPS:
+        if len(v) > PROP_VALUE_MAX:
+            raise ValueError(f"{k} exceeds PROP_VALUE_MAX ({len(v)} > {PROP_VALUE_MAX}): {v}")
         out.append(f"{k}={v}")
     return "\n".join(out) + "\n"
 
