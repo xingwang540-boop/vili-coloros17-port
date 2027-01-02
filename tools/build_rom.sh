@@ -220,11 +220,8 @@ if want_part "system"; then
         "$TREE/system/my_stock/app/Shelper" \
         "$TREE/system/my_stock/priv-app/DCS" \
         "$TREE/system/my_stock/app/OplusPhoneActivation" \
-        "$TREE/system/my_stock/app/RomUpdate" \
         "$TREE/system/my_stock/app/KeKePay" \
-        "$TREE/system/my_stock/priv-app/KeKeUserCenter" \
         "$TREE/system/my_stock/app/Instant" \
-        "$TREE/system/my_stock/app/CardService" \
         "$TREE/system/my_region/priv-app/NOTIFICATION"; do
         if [ -e "$rm_dir" ]; then
             rm -rf "$rm_dir"
@@ -232,11 +229,13 @@ if want_part "system"; then
         fi
     done
 
+    # Retain core ColorOS ecosystem & utility del-apps (Melody for Enco earbud popups/controls,
+    # Health, BackupAndRestore, OcrScanner, OplusDocumentsReader, OppoTranslation, Shortcuts);
+    # only debloat commercial/promotional apps.
     for app in \
-        AIPaper BackupAndRestore BrowserVideo FamilyGuard FinShellWallet Gamecenter \
-        Health KeKeUserCenterMember Melody OPBreathMode OPCommunity OPPOStore \
-        OcrScanner OplusDocumentsReader OplusEmail OplusQuickGame OppoTranslation \
-        PhoneManagerLite RiderMode Shortcuts; do
+        AIPaper BrowserVideo FamilyGuard FinShellWallet Gamecenter \
+        KeKeUserCenterMember OPBreathMode OPCommunity OPPOStore \
+        OplusEmail OplusQuickGame PhoneManagerLite RiderMode; do
         if [ -e "$TREE/system/my_stock/del-app/$app" ]; then
             rm -rf "$TREE/system/my_stock/del-app/$app"
             echo "  - removed my_stock/del-app/$app"

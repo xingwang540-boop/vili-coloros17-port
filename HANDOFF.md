@@ -1,16 +1,24 @@
 # HANDOFF.md — Xiaomi 11T Pro (`vili`) ColorOS 17 Port
 
-> 更新於 2027-01-02 14:27 HKT。實機仍為 Fix 5 `e4d2d9f`。Fix 6 整合映像已下載及校驗，待用戶確認上機。
+> 更新於 2027-01-02 16:18 HKT。實機 `c543703f` 已運行 **Fix 6 (`82e3fd5`)** 並通過底層實機驗證；**Fix 7（方案 A：恢復 10 個 ColorOS 生態／工具 App）** 已改碼，待觸發 Option B 增量 CI 建置。
 
 ## 本輪建置與交接
 
-- 最新 Option B Run [53257206420](https://github.com/xingwang540-boop/vili-coloros17-port/actions/runs/53257206420) 成功，`source_rev=5b67ea4d45ffb6101ce9c38df225f6f63fe7c2a3`。重建 system、system_ext、product，沿用 vendor，產物發布到 `dev-test-v1`。
-- 本機映像 `ROM_成品_一鍵刷機包/Fix6-5b67ea4/super.img` 為 7,510,641,400 bytes，SHA-256 `dafc04a1b1f7ee360a7037301afb01e45d519e904350392b8b059c52f94ee2ae`。已核對 GitHub asset digest、四個分卷、完整映像摘要、214 個 sparse chunks、magic `0xED26FF3A` 與展開容量 9,126,805,504 bytes。
-- 最新 CI 的屬性檢查有 2,472 項、0 衝突。新增 CIL 規則均有保留，`secilc -c 31/32/33` 與三個新分區的 `fsck.erofs` 通過。Windows release 打包及合併器於本機測試。這次 CI 產物為內部映像。
-- `82e3fd5` 的 Option B Run [53256073487](https://github.com/xingwang540-boop/vili-coloros17-port/actions/runs/53256073487) 已成功。後續 `4178ef6` 修正 OTA ZERO(6)、拒絕 MOVE(2) 與越界、驗證分區 SHA-256。`2b3a9b9` 統一 targets、修正相對校驗路徑與 Windows 分卷讀取，並固定 Platform-Tools 37.0.3 及 mke2fs 雜湊。`5b67ea4` 只為兩條 Qualcomm Perf 查詢加入 dontaudit，整合映像由 [53257206420](https://github.com/xingwang540-boop/vili-coloros17-port/actions/runs/53257206420) 建置。
-- FLASH-01 的假 fastboot 測試通過。CNE 和 Codec2 的 XML／prop 原地修改、重跑與 `--check` 均通過。兩個 RRO 已重新編譯及驗簽。合成 OTA 測試覆蓋四種可用操作，以及 MOVE、DISCARD、越界、資料外溢和摘要不符。PowerShell 5.1 解析、1／3／5 卷、缺卷、重複、路徑格式及損壞拒絕均通過。Windows 工具可離線建立 16 MiB ext4 測試檔。
-- 指紋採用巢狀資源。實機 target 外層引用是 `0x0d010008`，以 overlay 自身套件查 helper 可讀到 display ID、1080、915、200。idmap 警告來自嘗試將 helper 亦列作 target override。框架的 AIDL 路徑用 `getResourceId` 讀外層，攤平會破壞其合約。候選映像的資源與側指紋仍待上機回歸。
-- CNE 實機 `--check` 顯示 UID 10119 已列入，package grant=missing。普通 vendor app 的實際授權由 UID 後備完成。實機 14:01 證實 PID 7025 已註冊行動 IMS request 1470，程序運行逾 11 小時。PID 23170 在 01:35:29 請求失敗後，於 02:16:43 出現一次相同 teardown 崩潰。仍需於新映像開機後觀察首個請求、回調釋放及 VoLTE，商店舊資料標籤另行跟進。
+- **Fix 6 (`82e3fd5`) 實機驗證 PASS**：
+  - `debug.stagefright.ccodec=4`，全套 13 個高通硬體 Codec2（`c2.qti.hevc`/`vp9`/`avc`/`mpeg2`/`heic`）恢復上線且 `rank: 256`（優先於軟解 `512`）。
+  - AOD 亮度：`mDefaultDozeBrightness=0.062992126`、`mScreenBrightnessDozeConfig=0.062992126`；巢狀 `config_sfps_sensor_props=@218169352` 完整保留、`FingerprintProvider/defaultHIDL` `HAL deaths: 0`。
+  - Perfetto `init.svc.traced=running`、`perfetto --query` 回報 `Perfetto v54.0`（0 vsock 報錯、0 重啟）。
+  - CNE `.qtidataservices` PID 3566 開機 6 分鐘 0 崩潰（`Connected to service SUCC`）、0 條 `init -> shell` SELinux 拒絕。
+  - SukiSU 預載檔 `/my_stock/del-app/SukiSU/com.sukisu.nova-preload.apk` 與 `oplus.software.modify_apk_file_name` 均已就位；Root `uid=0(root)`、SELinux `Enforcing`、5G `primaryLevel=4`、有線 USB ADB 正常。
+  - 另觀察到背景 `com.android.contacts` 出現一次 `NightModeUtils` `StackOverflowError`，待後續留意。
+- **Fix 7（方案 A）恢復誤刪的 10 個 ColorOS 生態／工具 App**：
+  - 由 `tools/build_rom.sh` 恢復保留：`KeKeUserCenter`、`CardService`、`RomUpdate`（3 個核心生態服務），以及 `del-app` 下的 `Melody`（`SYS-01` Enco 耳機彈窗／控制）、`Health`、`BackupAndRestore`、`OcrScanner`、`OplusDocumentsReader`、`OppoTranslation`、`Shortcuts`。
+  - 繼續移除：`OplusCamera`（改用 `Aperture`）、`OTA`/`Cota`/`SAUHelper`、`DCS`、Facebook、商業廣告與推廣 `del-app`、`my_product/del-app`。
+  - `tools/verify_rom_offline.py` 已補齊 `KeKeMarket` 與上述 10 個恢復目錄的離線存在性檢查。
+  - 一併納入先前提交：`4178ef6`（OTA `ZERO=6` 與分區雜湊校驗）、`2b3a9b9`（targets 規範化＋Windows `mke2fs` 雜湊固定）、`5b67ea4`（2 條 Qualcomm Perf `dontaudit`）。
+  - **髒刷備註**：`KeKeUserCenter`、`CardService`、`RomUpdate` 髒刷後立即生效；`del-app` 內新恢復的 APK（尤其 `Melody`）於全新安裝會自動安裝，保留資料髒刷後可用 `adb install /my_stock/del-app/Melody/Melody.apk` 直接補裝，毋須洗機。
+- **歷史建置紀錄**：`5b67ea4` Run [53257206420](https://github.com/xingwang540-boop/vili-coloros17-port/actions/runs/53257206420) 成功（本機 `ROM_成品_一鍵刷機包/Fix6-5b67ea4/super.img`，`super` 剩餘空間 1,520.3 MiB）；`82e3fd5` Run [53256073487](https://github.com/xingwang540-boop/vili-coloros17-port/actions/runs/53256073487) 成功。
+- **指紋與 CNE 技術備註**：指紋採用巢狀資源（`0x0d010008`），框架 AIDL 路徑用 `getResourceId` 讀外層，禁止攤平。CNE 實機 `--check` 顯示 UID 10119 已列入，普通 vendor app 授權由 UID 後備完成。
 
 > Fix 5 實機評估見 `CHECKLIST.md`。以下實機資料取自原驗收，Fix 6 建置與校驗結果見上方。
 
@@ -52,6 +60,8 @@
 
 ## 4. 下一步行動
 
-1. 用戶確認後，按 AGENTS.md 的保留資料流程刷入已校驗的 `super.img`。
-2. 回歸 `traced=running` 與 `perfetto --query`、CNE 請求／釋放及開機後至少 3 分鐘的崩潰、`c2.qti.hevc/vp9` 與後鏡 4K 錄影、AOD、側指紋及 5G 訊號格。
-3. 實機關鍵項目通過後，再刷新 `built-baseline-v1` 並評估正式發布 `v1.0.0`。
+1. 觸發 Fix 7 Option B 增量 CI（`targets=system,system_ext,product` 缺一不可，因為 `built-baseline-v1` 早於 Fix 4/5/6）：
+   `gh workflow run build-rom.yml -f mode=incremental -f targets=system,system_ext,product -f build_super=true -f publish_release=false`
+2. CI 完成後核驗 `dev-test-v1` 的 `BUILD_REVISION.txt`、parts 與 `super.img` SHA-256、sparse magic `0xED26FF3A` 與 `super` 容量餘量。
+3. 經用戶確認後保留資料髒刷 `super.img`（不加 `-w`、不動高危分區），再按需要以 `adb install /my_stock/del-app/Melody/Melody.apk` 補裝 `Melody`，驗證 Enco X3 彈窗、`KeKeUserCenter`/`CardService`/`RomUpdate`、缺失 provider 數量下降，並回歸 4K 錄影/硬解、AOD、Perfetto、CNE、側指紋及 5G。
+4. 實機關鍵項目全部通過後，先刷新 `built-baseline-v1` 再評估正式發布 `v1.0.0`。

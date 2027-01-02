@@ -268,9 +268,22 @@ def main() -> None:
         for bad_hal in ("vendor.oplus.hardware.commondcs", "vendor.oplus.hardware.osense.client"):
             if bad_hal in vintf_txt:
                 raise SystemExit(f"FAIL: VINTF manifest still declares {bad_hal}")
-        if not (tree / "system/my_stock/priv-app/KeKeMarket").is_dir():
-            raise SystemExit("FAIL: system/my_stock/priv-app/KeKeMarket is missing (required for OPPO App Store direct install)")
-        print("  [PASS] system: /mnt/vendor/my_* symlinks, OnePlus brand, props, XML, init.rc order, overlays, VINTF, KeKeMarket clean")
+        for req_dir, desc in (
+            ("system/my_stock/priv-app/KeKeMarket", "OPPO App Store direct install"),
+            ("system/my_stock/priv-app/KeKeUserCenter", "OPPO/HeyTap Account Center"),
+            ("system/my_stock/app/CardService", "ColorOS Fluid Cloud / CardService"),
+            ("system/my_stock/app/RomUpdate", "ColorOS RUS config database"),
+            ("system/my_stock/del-app/Melody", "OPPO/OnePlus earbud popup & controls (SYS-01)"),
+            ("system/my_stock/del-app/Health", "HeyTap/Oplus Health"),
+            ("system/my_stock/del-app/BackupAndRestore", "ColorOS Backup & Clone Phone"),
+            ("system/my_stock/del-app/OcrScanner", "ColorOS OCR Scanner"),
+            ("system/my_stock/del-app/OplusDocumentsReader", "ColorOS Documents Reader"),
+            ("system/my_stock/del-app/OppoTranslation", "ColorOS Translation"),
+            ("system/my_stock/del-app/Shortcuts", "ColorOS Shortcuts"),
+        ):
+            if not (tree / req_dir).is_dir():
+                raise SystemExit(f"FAIL: {req_dir} is missing (required for {desc})")
+        print("  [PASS] system: /mnt/vendor/my_* symlinks, OnePlus brand, props, XML, init.rc order, overlays, VINTF, KeKeMarket & ColorOS ecosystem apps clean")
 
     if "system_ext" in targets:
         loc_rc = tree / "system_ext/etc/init/loc_sys_service.rc"
