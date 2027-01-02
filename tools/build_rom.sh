@@ -46,25 +46,57 @@ MAX_LOGICAL_TOTAL=9105000000
 echo "=== Build Mode: TARGETS=[$TARGETS] PREV_IMGS=[${PREV_IMGS:-none}] BUILD_SUPER=$BUILD_SUPER ==="
 
 echo "=== [1/10] Prepare mountpoints and mount donor + vili base (+ untouched prev) EROFS images ==="
+# BUILD-01: refuse recursive deletion if any stale mountpoint remains under $BUILD.
+if [ -e "$BUILD" ] && awk -v p="$BUILD" '$5 == p || index($5, p "/") == 1 { found=1; print "  STILL MOUNTED: " $5 } END { exit !found }' /proc/self/mountinfo; then
+    echo "ERROR: Refusing to rm -rf $BUILD while mountpoint(s) remain active!"
+    exit 1
+fi
 rm -rf "$BUILD" "$OUT"
 mkdir -p "$TREE/system" "$TREE/system_ext" "$TREE/product" "$TREE/vendor" "$TREE/odm" "$OUT"
 
 cleanup_mounts() {
+    local rc=$?
+    local failed=0
     set +e
     for m in /tmp/secilc_root/dev /tmp/secilc_root/odm /tmp/secilc_root/vendor /tmp/secilc_root/product /tmp/secilc_root/system_ext /tmp/secilc_root/system /tmp/secilc_root/apex/com.android.runtime; do
-        mountpoint -q "$m" && umount "$m"
+        if mountpoint -q "$m" && ! umount "$m"; then
+            echo "ERROR: Failed to unmount $m" >&2
+            failed=1
+        fi
     done
     for p in system system_ext product vendor; do
-        mountpoint -q "$TREE/$p" && umount "$TREE/$p"
-        mountpoint -q "/mnt/prev_$p" && umount "/mnt/prev_$p"
+        if mountpoint -q "$TREE/$p" && ! umount "$TREE/$p"; then
+            echo "ERROR: Failed to unmount $TREE/$p" >&2
+            failed=1
+        fi
+        if mountpoint -q "/mnt/prev_$p" && ! umount "/mnt/prev_$p"; then
+            echo "ERROR: Failed to unmount /mnt/prev_$p" >&2
+            failed=1
+        fi
     done
-    mountpoint -q "$TREE/odm" && umount "$TREE/odm"
+    if mountpoint -q "$TREE/odm" && ! umount "$TREE/odm"; then
+        echo "ERROR: Failed to unmount $TREE/odm" >&2
+        failed=1
+    fi
     for p in system system_ext product $MY_MOUNTS; do
-        mountpoint -q "/mnt/donor_$p" && umount "/mnt/donor_$p"
+        if mountpoint -q "/mnt/donor_$p" && ! umount "/mnt/donor_$p"; then
+            echo "ERROR: Failed to unmount /mnt/donor_$p" >&2
+            failed=1
+        fi
     done
     for p in vendor odm vendor_dlkm product; do
-        mountpoint -q "/mnt/base_$p" && umount "/mnt/base_$p"
+        if mountpoint -q "/mnt/base_$p" && ! umount "/mnt/base_$p"; then
+            echo "ERROR: Failed to unmount /mnt/base_$p" >&2
+            failed=1
+        fi
     done
+    if [ "$failed" -ne 0 ]; then
+        echo "ERROR: Lingering mount(s) detected during cleanup; refusing further deletion!" >&2
+        if [ "$rc" -eq 0 ]; then
+            exit 1
+        fi
+    fi
+    exit "$rc"
 }
 trap cleanup_mounts EXIT
 
@@ -155,8 +187,12 @@ if want_part "product"; then
 fi
 if want_part "vendor"; then
     cp -a --preserve=all /mnt/base_vendor/. "$TREE/vendor/"
-    ORIG_CAPS=$(getfattr -R -h -d -m security.capability /mnt/base_vendor 2>/dev/null | grep -c "^security.capability=" || true)
-    COPY_CAPS=$(getfattr -R -h -d -m security.capability "$TREE/vendor" 2>/dev/null | grep -c "^security.capability=" || true)
+    # META-02: do not swallow getfattr errors (only ignore grep exit 1 when count is 0).
+    getfattr -R -h -d -m security.capability /mnt/base_vendor > /tmp/caps_orig.txt
+    getfattr -R -h -d -m security.capability "$TREE/vendor" > /tmp/caps_copy.txt
+    ORIG_CAPS=$(grep -c "^security.capability=" /tmp/caps_orig.txt || [ $? -eq 1 ])
+    COPY_CAPS=$(grep -c "^security.capability=" /tmp/caps_copy.txt || [ $? -eq 1 ])
+    rm -f /tmp/caps_orig.txt /tmp/caps_copy.txt
     echo "  vendor security.capability count: orig=$ORIG_CAPS copy=$COPY_CAPS"
     [ "$ORIG_CAPS" = "$COPY_CAPS" ] || { echo "ERROR: security.capability count mismatch!"; exit 1; }
 fi
@@ -355,6 +391,10 @@ fi
 echo "=== [4/10] Patch vendor HALs, framework jars, SurfaceFlinger, OplusPerf, and QSPM libs ==="
 if want_part "vendor"; then
     python3 "$REPO/tools/patch_vili_vendor_hals.py" "$TREE/vendor"
+    # META-01: drop any stale fs-verity sidecars next to patched vendor ELFs.
+    rm -f "$TREE/vendor/bin/hw/vendor.qti.hardware.display.composer-service.fsv_meta" \
+          "$TREE/vendor/lib/hw/"audio.primary.*.so.fsv_meta \
+          "$TREE/vendor/lib64/hw/"audio.primary.*.so.fsv_meta
 fi
 if want_part "system"; then
     python3 "$REPO/tools/patch_oplus_services.py" "$TREE/system/system/framework/oplus-services.jar"
@@ -525,6 +565,7 @@ PY
 
     python3 - "$TREE/system" <<'PY'
 import glob, re, sys
+import xml.etree.ElementTree as ET
 root = sys.argv[1]
 disable_sub = (
     "fingerprint.optical",
@@ -555,15 +596,25 @@ for fpath in glob.glob(root + "/my_*/etc/**/*.xml", recursive=True):
         continue
     if "oplus-feature" not in s and "feature" not in s:
         continue
+    # XML-01: handle both paired <feature ...>...</feature> and self-closing <feature .../> tags.
     def repl(m):
-        nm = m.group(1)
+        nm = m.group(2) if m.group(2) is not None else m.group(4)
         if nm is None:
             return m.group(0)
         if any(sub in nm for sub in disable_sub):
             return f"<!-- vili-port off: {nm} -->"
         return m.group(0)
-    t = re.sub(r'<!--.*?-->|<(?:oplus-)?feature\s+name="([^"]+)"[^>]*/?>', repl, s, flags=re.S)
+    feat_pat = (
+        r'<!--.*?-->'
+        r'|<((?:oplus-)?)feature\s+[^>]*?\bname="([^"]+)"[^/>]*>(?:(?!<(?:oplus-)?feature\b).)*?</\1feature>'
+        r'|<((?:oplus-)?)feature\s+[^>]*?\bname="([^"]+)"[^>]*/\s*>'
+    )
+    t = re.sub(feat_pat, repl, s, flags=re.S)
     if t != s:
+        try:
+            ET.fromstring(t)
+        except ET.ParseError as exc:
+            raise SystemExit(f"ERROR: XML-01 produced malformed XML in {fpath}: {exc}")
         with open(fpath, "r+", encoding="utf-8") as h:
             h.write(t); h.truncate()
 add_feats = [
@@ -591,6 +642,10 @@ for feat_xml in (
         if idx == -1:
             raise SystemExit(f"ERROR: Missing closing XML tag in {feat_xml}")
         s = s[:idx] + ins + s[idx:]
+        try:
+            ET.fromstring(s)
+        except ET.ParseError as exc:
+            raise SystemExit(f"ERROR: XML-01 produced malformed XML in {feat_xml}: {exc}")
         with open(feat_xml, "r+", encoding="utf-8") as h:
             h.write(s); h.truncate()
         print(f"  + appended vili oplus-features to {feat_xml[len(root)+1:]}")

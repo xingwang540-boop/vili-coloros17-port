@@ -399,8 +399,25 @@ def main(argv=None):
     final_path = os.path.join(os.path.expanduser(args.dir), name)
 
     if os.path.exists(final_path) and os.path.getsize(final_path) == size:
-        print("already downloaded: %s" % final_path)
-        return 0
+        if info["md5"]:
+            # OTA-03: verify cached file MD5 before reusing it.
+            h = hashlib.md5()
+            with open(final_path, "rb") as f:
+                while True:
+                    chunk = f.read(1 << 20)
+                    if not chunk:
+                        break
+                    h.update(chunk)
+            if h.hexdigest().lower() != info["md5"].lower():
+                print("cached file md5 mismatch (got %s, expected %s); removing and re-downloading: %s"
+                      % (h.hexdigest(), info["md5"], final_path), file=sys.stderr)
+                os.remove(final_path)
+            else:
+                print("already downloaded (md5 ok): %s" % final_path)
+                return 0
+        else:
+            print("already downloaded: %s" % final_path)
+            return 0
 
     if not args.quiet:
         print("saving to: %s" % final_path)
@@ -409,9 +426,13 @@ def main(argv=None):
     if got is False:
         return 1
 
-    if info["md5"] and got != info["md5"]:
+    if info["md5"] and got.lower() != info["md5"].lower():
         print("md5 mismatch: got %s, expected %s" % (got, info["md5"]), file=sys.stderr)
-        print("file kept as %s" % final_path, file=sys.stderr)
+        try:
+            os.remove(final_path)
+            print("removed corrupt download: %s" % final_path, file=sys.stderr)
+        except OSError:
+            print("warning: could not remove corrupt download: %s" % final_path, file=sys.stderr)
         return 2
     print("done: %s (%s)%s" % (final_path, human(size),
                                ", md5 ok" if info["md5"] else ""))

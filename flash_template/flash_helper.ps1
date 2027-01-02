@@ -33,6 +33,40 @@ foreach ($f in $reqImgs) {
         Write-Host "[錯誤] 缺少刷機映像檔：images\$f" -ForegroundColor Red
         Pause-Exit 1
     }
+    # FLASH-02: reject empty/truncated 0-byte images before touching the phone.
+    if ((Get-Item -LiteralPath $fp).Length -le 0) {
+        Write-Host "[錯誤] 映像檔為空 (0 bytes)：images\$f" -ForegroundColor Red
+        Pause-Exit 1
+    }
+}
+
+# FLASH-02: verify SHA-256 against BUILD_MANIFEST_SHA256.txt when bundled.
+$manifestCandidates = @(
+    (Join-Path $PSScriptRoot "BUILD_MANIFEST_SHA256.txt"),
+    (Join-Path $imgDir "BUILD_MANIFEST_SHA256.txt")
+)
+$manifestPath = $manifestCandidates | Where-Object { Test-Path -LiteralPath $_ } | Select-Object -First 1
+if ($manifestPath) {
+    Write-Host "[預檢] 校驗映像檔 SHA-256 ($(Split-Path -Leaf $manifestPath))..." -ForegroundColor Cyan
+    foreach ($line in Get-Content -LiteralPath $manifestPath) {
+        $trim = $line.Trim()
+        if (-not $trim -or $trim.StartsWith("#")) { continue }
+        if ($trim -match '^([0-9a-fA-F]{64})\s+\*?(.+)$') {
+            $expHash = $Matches[1].ToLowerInvariant()
+            $relName = $Matches[2].Trim() -replace '/', '\'
+            $targetPath = Join-Path $imgDir (Split-Path -Leaf $relName)
+            if (Test-Path -LiteralPath $targetPath) {
+                $gotHash = (Get-FileHash -LiteralPath $targetPath -Algorithm SHA256).Hash.ToLowerInvariant()
+                if ($gotHash -ne $expHash) {
+                    Write-Host "[錯誤] SHA-256 校驗失敗：images\$(Split-Path -Leaf $relName)" -ForegroundColor Red
+                    Write-Host "  預期：$expHash" -ForegroundColor DarkGray
+                    Write-Host "  實際：$gotHash" -ForegroundColor DarkGray
+                    Pause-Exit 1
+                }
+                Write-Host "  OK: $(Split-Path -Leaf $relName)" -ForegroundColor Green
+            }
+        }
+    }
 }
 
 if (-not $CheckOnly) {
@@ -55,6 +89,14 @@ if (-not $CheckOnly) {
 Write-Host ""
 Write-Host "[1/8] 連接 FASTBOOT 手機並檢查機型是否為 vili (小米 11T Pro)..." -ForegroundColor Cyan
 $prodOut = ((& $fb getvar product 2>&1 | ForEach-Object { "$_" }) -join "`n")
+$prodExit = $LASTEXITCODE
+# FLASH-03: verify fastboot command exit code immediately.
+if ($prodExit -ne 0) {
+    Write-Host ""
+    Write-Host "[錯誤] fastboot getvar product 執行失敗 (exit=$prodExit)！請檢查 USB 連接同驅動。" -ForegroundColor Red
+    Write-Host "Fastboot 原始回傳：$prodOut" -ForegroundColor DarkGray
+    Pause-Exit 1
+}
 $prod = ""
 if ($prodOut -match '(?m)^product:\s*(\S+)') {
     $prod = $Matches[1].Trim()

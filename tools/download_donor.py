@@ -5,6 +5,7 @@ Uses fishing-agents/oplus-ota (Component OTA v3 protocol) to get a fresh signed 
 downloads via nirupha/oplus-ota (curl --http1.1 parallel range download + MD5 verify),
 extracts only needed partitions via payload-dumper-go, and deletes donor.zip immediately to free SSD.
 """
+import hashlib
 import os
 import shutil
 import subprocess
@@ -76,6 +77,22 @@ def main() -> None:
         ["python3", str(oplus_dl), "-j", "16", "-d", str(donor_zip.parent), "-o", donor_zip.name, pkg.url],
         check=True,
     )
+
+    # OTA-03: verify donor_zip MD5 against OTA metadata before extracting payload.bin.
+    if pkg.md5:
+        h = hashlib.md5()
+        with open(donor_zip, "rb") as f:
+            while True:
+                chunk = f.read(1 << 20)
+                if not chunk:
+                    break
+                h.update(chunk)
+        got_md5 = h.hexdigest().lower()
+        exp_md5 = pkg.md5.strip().lower()
+        if got_md5 != exp_md5:
+            donor_zip.unlink(missing_ok=True)
+            raise SystemExit(f"ERROR: donor.zip MD5 mismatch (got {got_md5}, expected {exp_md5}); removed corrupt file")
+        print(f"  [PASS] donor.zip MD5 verified: {got_md5}")
 
     print(f"Extracting payload.bin partitions via payload-dumper-go -> {donor_img} ...")
     parts_arg = ",".join(NEEDED_PARTS)

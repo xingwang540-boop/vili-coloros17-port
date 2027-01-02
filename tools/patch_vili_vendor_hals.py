@@ -382,7 +382,7 @@ def patch_composer_planealpha(d: bytearray, check_only: bool) -> bool:
     return True
 
 
-def patch_audio_ultrasound(path: Path, check_only: bool) -> bool:
+def patch_audio_ultrasound(path: Path, check_only: bool) -> tuple[bool, bool]:
     d = bytearray(path.read_bytes())
     elf = SimpleELF(d)
     syms = [s for s in elf.find_symbols("ultrasound_extn_set_parameters") if s[0] == "ultrasound_extn_set_parameters"]
@@ -390,7 +390,7 @@ def patch_audio_ultrasound(path: Path, check_only: bool) -> bool:
         syms = elf.find_symbols("ultrasound_extn_set_parameters")
     if not syms:
         print(f"  audio {path.name}: no ultrasound_extn_set_parameters symbol (skipped)")
-        return True
+        return True, False
 
     # Deduplicate by st_value
     seen_vals = set()
@@ -409,12 +409,16 @@ def patch_audio_ultrasound(path: Path, check_only: bool) -> bool:
             stub = THUMB_RET0 if is_thumb else ARM_RET0
             desc = "Thumb (movs r0,#0; bx lr)" if is_thumb else "ARM (mov r0,#0; bx lr)"
 
+        # ELF-01: refuse to overwrite past symbol bounds when st_size is known.
+        if st_size != 0 and st_size < len(stub):
+            raise ValueError(f"audio {path.name}: symbol {nm} st_size={st_size} smaller than stub ({len(stub)} B)")
+
         cur = bytes(d[off : off + len(stub)])
         if cur == stub:
             print(f"  audio {path.name}: {nm} at {off:#x} already patched ({desc})")
             continue
         if check_only:
-            return False
+            return False, True
         d[off : off + len(stub)] = stub
         print(f"  audio {path.name}: patched {nm} at {off:#x} ({cur.hex()} -> {stub.hex()}, {desc})")
         patched_any = True
@@ -424,7 +428,7 @@ def patch_audio_ultrasound(path: Path, check_only: bool) -> bool:
         with open(path, "r+b") as f:
             f.write(d)
             f.truncate()
-    return True
+    return True, True
 
 
 def main() -> None:
@@ -460,9 +464,16 @@ def main() -> None:
     )
     if not audio_libs:
         raise SystemExit("ERROR: No audio.primary.*.so found under vendor/lib{,64}/hw!")
+    audio_matched = 0
     for lib in audio_libs:
-        if not patch_audio_ultrasound(lib, check_only):
+        ok, matched = patch_audio_ultrasound(lib, check_only)
+        if not ok:
             raise SystemExit(1)
+        if matched:
+            audio_matched += 1
+    # ELF-02: require at least one audio.primary.*.so to contain ultrasound_extn_set_parameters.
+    if audio_matched == 0:
+        raise SystemExit("ERROR: ultrasound_extn_set_parameters symbol not found in any audio.primary.*.so!")
 
     print("patch_vili_vendor_hals: PASS")
 

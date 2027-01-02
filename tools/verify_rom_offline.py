@@ -72,6 +72,15 @@ def check_no_stale_preopt(tree: Path, targets: list[str]) -> None:
                 p = base / f"oplus-telephony-common{ext}"
                 if p.exists():
                     stale.append(str(p))
+    if "vendor" in targets:
+        # META-01: ensure no stale fs-verity sidecars exist next to patched vendor ELFs.
+        for p in [
+            tree / "vendor/bin/hw/vendor.qti.hardware.display.composer-service.fsv_meta",
+            *(tree / "vendor/lib/hw").glob("audio.primary.*.so.fsv_meta"),
+            *(tree / "vendor/lib64/hw").glob("audio.primary.*.so.fsv_meta"),
+        ]:
+            if p.exists():
+                stale.append(str(p))
     if stale:
         for s in stale:
             print(f"  STALE preopt/fsv_meta: {s}")
@@ -124,6 +133,34 @@ def check_cne_boot(tree: Path, repo: Path, rc: str) -> None:
     print("  [PASS] CNE boot hook, script and vendor APKs")
 
 
+def check_radio_sepolicy_redline(cil_path: Path) -> None:
+    """POL-01: forbid granting radio access to vendor_hal_factory_aidlservice or default_android_service."""
+    txt = cil_path.read_text(encoding="utf-8", errors="ignore")
+    bad_targets = ("vendor_hal_factory_aidlservice", "default_android_service", "default_android_hwservice")
+    for lineno, raw in enumerate(txt.splitlines(), 1):
+        line = raw.split(";", 1)[0].strip()
+        if not re.match(r"^\(allow\s+radio\b", line):
+            continue
+        for bt in bad_targets:
+            if re.search(r"\b" + re.escape(bt) + r"\b", line):
+                raise SystemExit(f"FAIL: POL-01 redline violated at {cil_path}:{lineno}: {line}")
+
+
+def check_init_core_before_hal(rc_text: str) -> tuple[int, int]:
+    """INIT-01: find non-comment class_start core / hal line indices."""
+    pos_core = -1
+    pos_hal = -1
+    for idx, raw in enumerate(rc_text.splitlines()):
+        s = raw.strip()
+        if not s or s.startswith("#"):
+            continue
+        if pos_core == -1 and re.match(r"^class_start\s+core\b", s):
+            pos_core = idx
+        if pos_hal == -1 and re.match(r"^class_start\s+hal\b", s):
+            pos_hal = idx
+    return pos_core, pos_hal
+
+
 def check_boot_defaults(tree: Path, repo: Path, rc: str) -> None:
     script = tree / "product/etc/vili_boot_defaults.sh"
     source = (repo / "init/vili_boot_defaults.sh").read_bytes()
@@ -167,10 +204,10 @@ def main() -> None:
         check_selinux_xattrs(tree / part)
 
     print("=== [Verify 2/6] Zero stale preopt / fs-verity metadata ===")
-    if any(p in targets for p in ("system", "system_ext")):
+    if any(p in targets for p in ("system", "system_ext", "vendor")):
         check_no_stale_preopt(tree, targets)
     else:
-        print("  [SKIP] system/system_ext not in targets")
+        print("  [SKIP] system/system_ext/vendor not in targets")
 
     print("=== [Verify 3/6] Re-check binary & DEX patches for target partitions ===")
     if "vendor" in targets:
@@ -192,14 +229,18 @@ def main() -> None:
         subprocess.run(["python3", str(tools / "patch_camera_ext_waits.py"), "--check", str(tree / "system_ext/lib64/libcsextimpl.so")], check=True)
 
     print("=== [Verify 4/6] property_contexts conflict check ===")
-    pctx = [
-        str(tree / "system/system/etc/selinux/plat_property_contexts"),
-        str(tree / "system_ext/etc/selinux/system_ext_property_contexts"),
-        str(tree / "product/etc/selinux/product_property_contexts"),
-        str(tree / "vendor/etc/selinux/vendor_property_contexts"),
-        str(tree / "odm/etc/selinux/odm_property_contexts"),
-    ]
-    pctx = [p for p in pctx if Path(p).is_file()]
+    pctx_map = {
+        "system": tree / "system/system/etc/selinux/plat_property_contexts",
+        "system_ext": tree / "system_ext/etc/selinux/system_ext_property_contexts",
+        "product": tree / "product/etc/selinux/product_property_contexts",
+        "vendor": tree / "vendor/etc/selinux/vendor_property_contexts",
+        "odm": tree / "odm/etc/selinux/odm_property_contexts",
+    }
+    # AUDIT-03: require property_contexts for every requested target partition.
+    missing_pctx = [f"{k}:{v}" for k, v in pctx_map.items() if k in targets and not v.is_file()]
+    if missing_pctx:
+        raise SystemExit(f"FAIL: AUDIT-03 missing property_contexts for target(s): {missing_pctx}")
+    pctx = [str(v) for v in pctx_map.values() if v.is_file()]
     subprocess.run(["python3", str(tools / "propctx_check.py"), *pctx], check=True)
 
     print("=== [Verify 5/6] product_file_contexts /dev/ion & oplus_dnsproxyd ===")
@@ -222,7 +263,17 @@ def main() -> None:
     if "system" in targets:
         subprocess.run([sys.executable, str(tools / "patch_vili_system.py"), "--check",
                         str(tree / "system/system")], check=True)
-        for name in ("my_stock", "my_product"):
+        # INIT-02: verify all 8 /mnt/vendor/my_* symlinks and their SELinux label.
+        for name in (
+            "my_product",
+            "my_manifest",
+            "my_stock",
+            "my_region",
+            "my_heytap",
+            "my_bigball",
+            "my_carrier",
+            "my_engineering",
+        ):
             lnk = tree / "system/mnt/vendor" / name
             if not lnk.is_symlink():
                 raise SystemExit(f"FAIL: {lnk} is missing or not a symlink")
@@ -300,10 +351,9 @@ def main() -> None:
         if not sukisu_apk.is_file() or (tree / "system/my_stock/del-app/SukiSU/SukiSU.apk").exists():
             raise SystemExit("FAIL: expected my_stock/del-app/SukiSU/com.sukisu.nova-preload.apk (and no legacy SukiSU.apk)")
         sys_init_txt = (tree / "system/system/etc/init/hw/init.rc").read_text(encoding="utf-8", errors="ignore")
-        pos_core = sys_init_txt.find("class_start core")
-        pos_hal = sys_init_txt.find("class_start hal")
+        pos_core, pos_hal = check_init_core_before_hal(sys_init_txt)
         if pos_core == -1 or pos_hal == -1 or pos_core > pos_hal:
-            raise SystemExit(f"FAIL: system init.rc class_start core ({pos_core}) must appear before class_start hal ({pos_hal})")
+            raise SystemExit(f"FAIL: system init.rc class_start core (line {pos_core + 1}) must appear before class_start hal (line {pos_hal + 1})")
         ov_dir = tree / "system/my_product/overlay"
         bad_ov = [p.name for p in ov_dir.iterdir() if "23821" in p.name or "23893" in p.name] if ov_dir.is_dir() else []
         if bad_ov:
@@ -348,7 +398,8 @@ def main() -> None:
             if not apk.is_file():
                 raise SystemExit(f"FAIL: Missing overlay APK {apk}")
             mtree = subprocess.check_output(["aapt2", "dump", "xmltree", str(apk), "--file", "AndroidManifest.xml"], text=True)
-            if not re.search(r'targetPackage\([^)]*\)=["\']?' + re.escape(target_pkg) + r'["\']?', mtree):
+            # RRO-01: require exact targetPackage value (not a prefix match).
+            if not re.search(r'targetPackage\([^)]*\)=["\']?' + re.escape(target_pkg) + r'(?:["\']|\s|$)', mtree):
                 raise SystemExit(f"FAIL: {apk.name} targetPackage != {target_pkg}\n{mtree}")
             if not re.search(r'isStatic\([^)]*\)=\s*(?:true|0xffffffff)', mtree):
                 raise SystemExit(f"FAIL: {apk.name} isStatic is not true\n{mtree}")
@@ -388,7 +439,14 @@ def main() -> None:
                 f"FAIL: product/etc/build.prop still sets {bad_traced_port!r} "
                 "(vili kernel lacks CONFIG_VSOCKETS; traced cannot listen on vsock)"
             )
-        print("  [PASS] product: ViliFrameworkOverlay, ViliOplusFrameworkOverlay, zz_vili_port.rc, ro.logd.size=8M & traced vsock relay disabled verified")
+        # POL-01: enforce radio SELinux redline on both source CIL and built product_sepolicy.cil.
+        repo_cil = repo / "sepolicy/vili_sepolicy.cil"
+        if repo_cil.is_file():
+            check_radio_sepolicy_redline(repo_cil)
+        prod_cil = tree / "product/etc/selinux/product_sepolicy.cil"
+        if prod_cil.is_file():
+            check_radio_sepolicy_redline(prod_cil)
+        print("  [PASS] product: ViliFrameworkOverlay, ViliOplusFrameworkOverlay, zz_vili_port.rc, ro.logd.size=8M, traced vsock relay disabled & POL-01 redline verified")
 
     print("=== ALL OFFLINE CHECKS PASSED ===")
 
