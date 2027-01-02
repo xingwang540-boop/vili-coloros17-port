@@ -745,6 +745,9 @@ drop_prefixes = (
     "ro.vendor.display.sensortype",
     "persist.oplus.display.vrr",
     "persist.oplus.display.pixelworks",
+    # TASK-D: stop AudioEffectCenter BootCompletedReceiver from launching AudioxService 3s recreate loop
+    # (audiox_merge UUID 41f6c0f4-... does not exist on Xiaomi vendor; keeps audioeffect_support & dualspk intact).
+    "ro.oplus.audio.effect.type",
 )
 out = []
 for l in lines:

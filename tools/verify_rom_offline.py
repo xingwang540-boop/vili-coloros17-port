@@ -367,6 +367,7 @@ def main() -> None:
             "ro.oplus.resolution.low=",
             "persist.oplus.display.vrr=1",
             "ro.vendor.display.sensortype=",
+            "ro.oplus.audio.effect.type=",
         ):
             bad = [l for l in mp_lines if l.startswith(bad_prefix)]
             if bad:
