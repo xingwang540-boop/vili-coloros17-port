@@ -169,3 +169,26 @@ BUG-11 降 P1 進觀察名單；BUG-02 已修待上機；BUG-04/05a 屬 base ven
 3. **BUG-14（P1，一行 prop 即可解鎖）**：移除／覆寫 `/system/build.prop:207` 的 `debug.stagefright.ccodec=1`（評估 `=4`），回歸 `c2.qti.hevc/vp9` 註冊、4K 錄影與 YouTube 硬解。
 
 次優先：**FLASH-04**（release 補 mke2fs）、**BUG-15**（AOD doze 亮度）、**OTA-01/OTA-02**（解包器，注意原報告 enum 正確）、**BUILD-02**（targets 規範化）、**BUG-16**（overlay 內聯資源）。其餘依原報告 P2 排序處理。
+
+## 補充檢查：藍牙耳機彈窗與 ColorOS 生態適配（2027-01-02 14:04–14:14）
+
+**裝置**：`c543703f`（Fix 5 開機中，uptime 12.6h；14:1x 中途離線）。**只讀過濾檢查，未改碼。** 對應截圖：`Screenshot_2027-01-02-14-02-26-29…jpg`（OPPO Enco X3 媒體／音頻設備面板）。
+
+### 新發現
+
+- **[SYS-01] P1：`com.oplus.melody`（Melody app）被去膨脹清單誤刪 → 耳機彈窗、耳機控制、生態 Provider 全部失效**｜證據：
+  - `tools/build_rom.sh:235-241` 的去膨脹清單包含 `Melody`，會 `rm -rf "$TREE/system/my_stock/del-app/Melody"`。
+  - 實機 `pm path com.oplus.melody` 無輸出、`/my_stock/del-app` 無 Melody、`find /system /product /system_ext /my_stock /my_product -iname "*Melody*"` 零結果。
+  - 連上 Enco X3 後 logcat：
+    `W SystemUi--QuickSettings: EarphoneController-->registerCallback: error = java.lang.SecurityException: Failed to find provider com.oplus.melody.provider.EarphoneControlProvider for user 0`
+    `E ActivityThread: Failed to find provider info for com.oplus.melody.providers.MelodyProvider`
+    `E ActivityThread: Failed to find provider info for com.oplus.melody.devicecard.MyDeviceProvider`
+    `D OplusBenchHelper: isInBenchMode ... pkgName=com.oplus.melody`（全 buffer 37 次，每次藍牙事件都嘗試啟動缺失 app）
+  - 截圖面板其實是控制中心點擊裝置卡後由 SystemUI 啟動的 `com.heytap.mydevices/com.oplus.mydevices.bluetooth.PluginPanelHostActivity`（14:02:22.483 START、14:02:23.206 Displayed、14:02:28 關閉），內裡是通用 `BluetoothDeviceDetailPanelFragment`（`bindLinksPreferenceContainer fragment=null`），不是完整 Enco 生態彈窗；14:02:05–14:02:22 連線期間沒有任何自動彈窗 activity 被啟動，因為本應由 `com.oplus.melody` 提供的 provider/彈窗入口不存在。｜修復方向：把 `Melody` 從 `tools/build_rom.sh` 去膨脹清單移除（保留 donor `/my_stock/del-app/Melody`），增量重建 `system`；驗收 `pm path com.oplus.melody` 有路徑、三個 provider 註冊、SystemUI `EarphoneController` 無 SecurityException、Enco X3 連線有彈窗及耳機控制。
+- **[SYS-02] P2：`com.oplus.framework.network.drs` 的 `DRS_CHANNEL` service 不存在，造成多個系統 app 每次 bind 卡 5 秒**｜證據：`ActivityManager: Unable to start service Intent { act=com.oplus.framework.network.drs.action.DRS_CHANNEL xflg=0x4 pkg=com.oplus.framework.network.drs mCallingUid=10217 } U=0: not found`（全 buffer 28 次）；`E DRS_SDK_COMMON_IPC_CLI: connectFailed: Service, took 5011.298592ms`（`com.heytap.accessory`、`com.coloros.weather2`、`com.heytap.openid` 等）。｜修復方向：檢查 `com.oplus.framework.network.drs`（v1.0.25）是否缺 service 元件或需由其他套件提供，否則在 DRS SDK 呼叫端停用/縮短 timeout。
+- **[SYS-03] P2：其他生態元件／權限缺口（次優先）**｜證據：
+  - `com.heytap.mydevices`：`NEARBY_WIFI_DEVICES: granted=false`；`com.oplus.linker`：`BLUETOOTH_SCAN: granted=false`、`ACCESS_COARSE_LOCATION: granted=false`、`ANSWER_PHONE_CALLS: granted=false`（可能影響 O+互聯／跨屏／通信共享發現，未見 SecurityException 實證，需開功能實測）。
+  - `com.heytap.mydevices` 日誌 `isAppInstalled fail: com.oplus.health`（`Health` 同在 `build_rom.sh:237` 去膨脹清單被刪）；其餘 `smarthome`/`padconnect`/`lumo`/`linkcn`/`ipemanager`/`deviceapp`/`ebadge` 為未安裝的選配生態 app。
+  - `com.heytap.accessory` 每 ~3 秒輪詢 `D AudioManager: isBluetoothScoOn()=false, calling application:com.heytap.accessory`（buffer 52 次）；另 `avc denied { read } bluetooth_prop`（`platform_app`）及 `vendor.qti.hardware.perf2.IPerf` SELinux denied、DRS bind 超時。
+  - 缺失 provider 統計（logcat）：`com.oplus.romupdate.provider.db` 196 次、`com.oplus.statistics.provider` 56 次、`com.platform.usercenter.vip` 36 次、`com.nearme.instant.platform.sharedDataCentre` 28 次等，多屬已移除 OTA／統計／Instant app 的非致命查詢。
+- **藍牙底層本身正常**：14:02:05–14:02:06 Enco X3 ACL/A2DP/HFP 連線成功，Oplus Bluetooth stack `bt_device_interop` 正常匹配 Enco X3，`oplus_3rd_earbud_echo` 有 ACL 通知；問題集中在上層 `com.oplus.melody` 缺失，不是藍牙 HAL／配對失效。
