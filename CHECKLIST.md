@@ -9,9 +9,10 @@
 > - `BUG-15`（AOD Doze 亮度 `0.062992126`）：Fix 6 已套用配置（待目視回歸）。
 > - `BUG-11/13`（CNE `.qtidataservices`）與 `BUG-02`（Perfetto `traced`）：Fix 6 已實機穩定運行逾 2h45m 零崩潰／零重啟。
 > - `BUG-07`（自動亮度）：**更正！不再判定為硬件故障**——Fix 6 實機 `tcs3701` 光感（`0x33`/`0x34`）已枚舉並回報 42 筆事件（66/56/48/21 lux），刷 Fix 8 後須亮屏實測。
-> - **Fix 8 已修正（🟡 待上機）**：TASK-1 通訊錄 `NightModeUtils` 遞迴（`4ef73db`）、TASK-2 AudioX `createEffect() error -2`（`28de4ca`）、TASK-5 `OplusBatteryServiceFeature.ensureConnect` 查詢風暴（`a11a255`）、TASK-9 `DmtpClient` `radio` AVC 輪詢（`28de4ca`）、TASK-8 `del-app` 髒刷補裝工具（`3136e25`）、TASK-10 工具鏈安全加固（`3da090d`）。
-> - **SoundTrigger**：`⚠️ 安全降級`（vendor 無 `sound_trigger*.so`，不影響錄音與通話）。
-> - **VoLTE / IMS**：`⏸️ 受外部條件阻塞`（須合法同簽名 ColorOS 15/16 HIDL `ims.apk`）。
+> - **Fix 8 Final 已修正（🟡 待上機）**：TASK-A 修正 `Melody`/`OplusDocumentsReader` 套件名＋AXML 解析與單元測試（`aaabf0a`）、TASK-B/F `OplusBatteryService.getDataFromHalByOldInterface` 與 `TheiaUtil.notePowerkeyProcessStagePoint` 短路＋唯讀電池診斷工具（`7ef4305`/`cce1179`）、TASK-C `com.heytap.market` DE 標籤診斷與 opt-in 重標工具（`ea34233`）、TASK-D 精準停用 AudioX/`effect.combined` 並保留通用 `audioeffect_support`（`ea593c4`）、TASK-1 通訊錄 `NightModeUtils` 遞迴（`4ef73db`）、TASK-9 `DmtpClient` `radio` AVC 輪詢（`28de4ca`）、TASK-10 工具鏈安全加固（`3da090d`）。
+> - **TASK-E（自動亮度）**：Fix 6 實機 `tcs3701` 正常且喚醒後亮度有調整（`3751.316 -> 4449.3438`），保留 RRO 曲線與 AOD Doze `0.062992126`，待亮屏三輪實測。
+> - **SoundTrigger（TASK-G）**：`⚠️ 安全降級`（實機 32-bit Audio HAL 7.0 vs 參考樹 6.0，缺實作庫與 VINTF，留待 Fix 9）。
+> - **VoLTE / IMS（TASK-H）**：`⏸️ 受外部條件阻塞`（留待 Fix 9；須合法同簽名 ColorOS 15/16 HIDL `ims.apk`）。
 
 ## 總體評級與 Top 3 日用短板
 

@@ -210,3 +210,17 @@ BUG-11 降 P1 進觀察名單；BUG-02 已修待上機；BUG-04/05a 屬 base ven
 | **TASK-9** (`BUG-09`) `DmtpClient` `radio` AVC | 🟡 已修改待上機 | 12,274× `default_android_hwservice` + 3,715× `default_android_service` 來自 `DmtpClient` 3 秒重試；停用 `oplus.software.radio.virtualmodem_support` 根除輪詢，零放寬 `radio` SELinux（`28de4ca`） |
 | **TASK-10** 工具鏈靜態缺陷 | ✅ 已修復且離線驗證 | `BUILD-01`、`XML-01`、`META-01/02`、`OTA-03`、`ELF-01/02/03`、`AUDIT-01/03`、`INIT-01/02`、`RRO-01`、`POL-01`、`FLASH-02/03` 全部修復並通過語法/AST/單元測試（`3da090d`） |
 | **NFC / 閃光燈**（`BUG-08a` 等） | ⏭️ 硬件已拆除，排除 | 用戶已物理拆除 NFC 與閃光燈／手電筒硬件 |
+
+## Fix 8 Final 最終整合追加紀錄（2027-01-02 18:45 HKT）
+
+承接 [diag/fix8_research.md](fix8_research.md) 第二輪實機與 DEX 審計成果，整合以下修復與工具（**回退映像** `scratch\vili-fix8\super.img`，CI `53282028617`，SHA-256 `88be9aa8...` 完整保留）：
+
+| 任務 | 狀態 | 具體變更與證據（Commit） |
+|---|---|---|
+| **TASK-A** `del-app` 補裝工具 | ✅ 工具已修復且單元測試 PASS | 修正 `Melody` → `com.oplus.melody`、`OplusDocumentsReader` → `andes.oplus.documentsreader`；新增純 Python AXML 解析器（免 `aapt2`）、`--check`/`--install` 共用解析、拒絕盲裝與安裝後複查 user 0；7/7 離線模擬測試通過（`aaabf0a`） |
+| **TASK-B / F** 電池 HAL 輪詢與 `TheiaUtil` NPE 風暴 | 🟡 已修改待上機 | `patch_oplus_services.py` 新增第 6 號 `OplusBatteryService.getDataFromHalByOldInterface(J)V` → `return-void`（消除每次廣播 18× 無效 Oplus `ICharger` 輪詢）與第 7 號 `TheiaUtil.notePowerkeyProcessStagePoint(Ljava/lang/String;)V` → `return-void`（消除 165×/8k 行 `ProjectManager` NPE）；新增唯讀 `tools/check_battery_health.py`（`7ef4305`, `cce1179`）。7/7 補丁測試＋DEX 4-byte 對齊 PASS |
+| **TASK-C** `com.heytap.market` DE 標籤 | ✅ 診斷與 opt-in 工具 PASS | 新增 `tools/fix_market_de_selinux.py`（實機只讀確認 `12/12` 不符：`app_data_file` vs CE `privapp_data_file`）；`--apply` 須明確帶 `--confirm-relabel-market-de`，僅對單一 DE 目錄 `chcon -R`；5/5 安全護欄單元測試通過（`ea34233`） |
+| **TASK-D** AudioX 精準停用 | 🟡 已修改待上機 | 依 `AudioEffectCenter.apk` `Lf0/b;.d()/.e()` 位元組碼，保留通用 `oplus.software.audio.audioeffect_support`，僅停用 `audiox_support` 與 `effect.combined`（保留 `dualspk_support`）並於 `verify_rom_offline.py` 反向驗證（`ea593c4`） |
+| **TASK-E** 自動亮度與 AOD | 🟡 待亮屏複測 | Fix 6 `OplusAutomaticBrightnessController` 喚醒已見 `3751.316 -> 4449.3438`，`tcs3701` `realTimeLux=21.0 finalLux=24.0`；保留既有 RRO 曲線與 Doze `0.062992126` |
+| **TASK-G** SoundTrigger | ⚠️ 安全降級（留待 Fix 9） | 公開參考樹為 Audio HAL 6.0，實機為 32-bit Audio HAL 7.0，缺相容 `sound_trigger.primary.lahaina.so`、`android.hardware.soundtrigger@2.3-impl.so`、VINTF 與合法模型；維持安全降級 |
+| **TASK-H** VoLTE / IMS | ⏸️ 受外部條件阻塞（留待 Fix 9） | 槽 0 同時見 `mImsRegistered=true` 與 `MmTel Voice=false`，donor `ImsRadioHalFactory` 無 HIDL 分支；嚴守紅線不混換 APK、不動基帶 |

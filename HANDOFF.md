@@ -1,6 +1,16 @@
 # HANDOFF.md — Xiaomi 11T Pro (`vili`) ColorOS 17 Port
 
-> 更新於 2027-01-02 18:33 HKT。**Fix 8（基於 Fix 7 `7bb6bfc` 整合，`0f396f8`）** 已通過 **[CI Run 53282028617](https://github.com/xingwang540-boop/vili-coloros17-port/actions/runs/53282028617)** 並已下載校驗 `super.img` 至獨立 `scratch\vili-fix8\` 目錄（未覆蓋 `vili-fix6` / `vili-fix7`）。實機 `c543703f` 仍為 Fix 6（`82e3fd5`），尚未授權刷機；本輪未重啟、未刷寫、未安裝或改設定。
+> 更新於 2027-01-02 18:45 HKT。**Fix 8 Final（基於 Fix 8 `6089d3d` 整合追加任務 `TASK-A`–`TASK-I`）** 已完成全部程式碼與離線測試，準備觸發單次 Option B 增量 CI（`targets=system,system_ext,product`）並獨立保存至 `scratch\vili-fix8-final\`。**回退版本保留**：`scratch\vili-fix8\super.img`（CI `53282028617`，SHA-256 `88be9aa8...`）、`vili-fix7`、`vili-fix6` 均完好未覆蓋。實機 `c543703f` 仍為 Fix 6（`82e3fd5`），尚未授權刷機。
+
+## Fix 8 Final 額外整合（基於 Fix 8 `6089d3d`）
+
+- **`aaabf0a`（TASK-A，補裝工具）**：修正 `tools/install_delapps_dirty.py` 兩個套件名（`Melody` → `com.oplus.melody`、`OplusDocumentsReader` → `andes.oplus.documentsreader`），新增純 Python AXML `AndroidManifest.xml` 解析器（免 `aapt2`）、`--check`/`--install` 共用解析、拒絕盲裝及安裝後複查 user 0；新增 `tools/test_install_delapps_dirty.py`（7/7 PASS）。
+- **`7ef4305` / `cce1179`（TASK-B / TASK-F，電池與 Theia 風暴）**：`tools/patch_oplus_services.py` 新增第 6、7 號補丁——`OplusBatteryService.getDataFromHalByOldInterface(J)V` → `return-void`（消除每次廣播 18× 無效 Oplus `ICharger` 輪詢）及 `TheiaUtil.notePowerkeyProcessStagePoint(Ljava/lang/String;)V` → `return-void`（消除 165×/8k 行 `ProjectManager` NPE 堆疊風暴）；新增唯讀 `tools/check_battery_health.py`（明示 `batteryStateOfHealth=0` 為不可用、容量比為非原廠估算並警示 `charge_counter == charge_full`）。
+- **`ea34233`（TASK-C，商店 DE 標籤）**：新增 `tools/fix_market_de_selinux.py`（`--check` 實核 `12/12` 不符：`DE_DIR` + 11 子項為 `app_data_file`；`--apply` 須同時帶 `--confirm-relabel-market-de`，僅對單一 DE 目錄 `chcon -R`，零 `pm clear` / 零全域重標）及 `tools/test_fix_market_de_selinux.py`（5/5 PASS）。
+- **`ea593c4`（TASK-D，精準 AudioX）**：確認 `AudioEffectCenter.apk` `Lf0/b;.d()/.e()` 後，在 `tools/build_rom.sh` 保留通用 `oplus.software.audio.audioeffect_support`，僅停用 `audiox_support` 與 `effect.combined`（保留 `dualspk_support`），並於 `tools/verify_rom_offline.py` 加入反向斷言。
+- **TASK-E（自動亮度／AOD）**：Fix 6 實機確認喚醒後 `AutomaticBrightnessStrategy` 已執行 `3751.316 -> 4449.3438`，`tcs3701` 事件正常（`realTimeLux=21.0 finalLux=24.0`）；保留 Fix 6 RRO 亮度曲線與 Doze `0.062992126`，待亮屏暗→亮→暗三輪實測。
+- **TASK-G（SoundTrigger → 留待 Fix 9）**：公開參考樹為 Audio HAL 6.0，實機為 **32-bit Audio HAL 7.0**（`/vendor/lib/hw/android.hardware.audio@7.0-impl.so`），缺 `sound_trigger.primary.lahaina.so`、`android.hardware.soundtrigger@2.3-impl.so` 及對應 VINTF／合法模型；維持 `⚠️ 安全降級`，不冒險混換 vendor HAL。
+- **TASK-H（VoLTE / IMS → 留待 Fix 9）**：保留 `⏸️ 受外部條件阻塞`（槽 0 同時見 `mImsRegistered=true` 與 `MmTel Voice=false`；donor `ImsRadioHalFactory` 無 HIDL 分支），待取得合法同簽名 ColorOS 15/16 HIDL `ims.apk`。
 
 ## Fix 8 未結案項目研究
 
@@ -17,7 +27,7 @@
 - **`4ef73db`（TASK-1，Contacts `StackOverflowError`）**：新增 `init/vili_boot_defaults.sh` 並在 `init/zz_vili_port.rc` 的 `sys.boot_completed=1` 單次呼叫（僅當 `Settings.System.DarkMode_BackgroundMaxL_System` 為 `null`/空時補設預設值 `8.0`，永不覆蓋用戶設定），針對 `NightModeUtils.kt` 遞迴，待實測。
 - **`28de4ca`（TASK-2 / TASK-9，AudioX & DmtpClient）**：於 `tools/build_rom.sh` `disable_sub` 停用 `oplus.software.audio.audiox_support`、`audioeffect_support`、`effect.combined` 及 `oplus.software.radio.virtualmodem_support`（保留 `dualspk_support`），目標消除舊版 2,619× `createEffect() error -2` 與 15,989× `radio` → `DmtpClient` AVC 輪詢（零違反 `radio` 紅線）。
 - **`a11a255`（TASK-5，Oplus ICharger 查詢風暴）**：`tools/patch_oplus_services.py` 新增第 5 號補丁短路 `OplusBatteryServiceFeature.ensureConnect()Z` → `return false`（目標消除舊版 20,760× `getIChargerService fail`），保留小米標準 `power_supply` 安全充電與溫控。
-- **`3136e25`（TASK-8，髒刷 `del-app` 補裝工具）**：新增 `tools/install_delapps_dirty.py`（`--check` 只讀檢查；`--install` 選用拉回並 `adb install -r` 補裝，兩個套件名待修）。
+- **`3136e25`（TASK-8，髒刷 `del-app` 補裝工具）**：新增 `tools/install_delapps_dirty.py`（已於 Fix 8 Final `aaabf0a` 修正兩個套件名並加入純 Python AXML 解析與離線單元測試）。
 - **`3da090d`（TASK-10，工具與腳本防呆加固）**：一次修復 `BUILD-01`、`XML-01`、`META-01/02`（`build_rom.sh`）、`OTA-03`（`oplus-ota`、`download_donor.py`）、`ELF-01/02`（`patch_vili_vendor_hals.py`）、`ELF-03`/`AUDIT-01`（`patch_qspm_waits.py`）、`INIT-01/02`/`RRO-01`/`AUDIT-03`/`META-01`/`POL-01`（`verify_rom_offline.py`）、`FLASH-02/03`（`flash_helper.ps1`）。
 - **Fix 8 CI 狀態（已完成並核驗）**：
   - 首輪 [Run 53279534354](https://github.com/xingwang540-boop/vili-coloros17-port/actions/runs/53279534354) 建置驗證通過，dev-test 發布遇 GitHub Releases API 臨時 HTTP 500。
@@ -94,6 +104,7 @@
 
 ## 4. 下一步行動
 
-1. **等待用戶明確授權**後再重啟進入 Fastboot 髒刷 `scratch\vili-fix8\super.img`（保留資料、不加 `-w`、不動高危分區、`boot`/`vendor_boot`/`vbmeta` 或基帶）。
-2. 刷後用 `python tools/install_delapps_dirty.py --serial c543703f --check` 確認 7 個 `del-app`（注意 `Melody`/`OplusDocumentsReader` 套件名提示待修正，先以主 Manifest 或 `pm path com.oplus.melody` / `andes.oplus.documentsreader` 核對），需要時經用戶授權補裝；驗收通訊錄深色模式、AudioFlinger、`ensureConnect`、`DmtpClient` AVC、亮屏自動亮度、Enco X3 彈窗及全部既有功能回歸。
-3. 實機關鍵項目通過後，刷新 `built-baseline-v1` 再評估正式發布 `v1.0.0`。
+1. 推送 Fix 8 Final 並觸發單次 Option B 增量 CI（`targets=system,system_ext,product`），下載並核驗至獨立 `scratch\vili-fix8-final\super.img`（保留 `vili-fix8`/`vili-fix7`/`vili-fix6` 作回退）。
+2. **等待用戶明確授權**後再重啟進入 Fastboot 髒刷 `scratch\vili-fix8-final\super.img`（保留資料、不加 `-w`、不動高危分區、`boot`/`vendor_boot`/`vbmeta` 或基帶）。
+3. 刷後用 `python tools/install_delapps_dirty.py --serial c543703f --check`、`python tools/check_battery_health.py --serial c543703f`、`python tools/fix_market_de_selinux.py --serial c543703f --check` 做只讀基線，經授權後才補裝或重標商店 DE；驗收通訊錄深色模式、AudioFlinger、OplusBatteryService、`TheiaUtil` NPE、`DmtpClient` AVC、亮屏自動亮度、Enco X3 彈窗及全部既有功能回歸。
+4. 實機關鍵項目通過後，刷新 `built-baseline-v1` 再評估正式發布 `v1.0.0`。
