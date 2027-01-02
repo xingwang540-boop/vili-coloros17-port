@@ -214,11 +214,37 @@ jobs:
           (cd /tmp/dev_super && sha256sum super_test.tar.zst.part-* > PARTS_SHA256.txt)
           ls -lh /tmp/dev_super
           cat /tmp/dev_super/SUPER_SHA256.txt /tmp/dev_super/PARTS_SHA256.txt
-          gh release delete dev-test-v1 --repo "${{ github.repository }}" --yes --cleanup-tag || true
-          gh release create dev-test-v1 /tmp/dev_super/* \
-            --repo "${{ github.repository }}" --prerelease \
-            --title "[Internal Dev Test] Incremental super.img — DO NOT FLASH PUBLICLY" \
-            --notes "Internal incremental super.img test build from rev ${{ github.sha }} (targets=$BUILD_TARGETS). Do NOT flash publicly until real-device verification completes."
+          # Retry delete/create on transient GitHub API HTTP 5xx (avoid leaving stale release assets).
+          if gh release view dev-test-v1 --repo "${{ github.repository }}" >/dev/null 2>&1; then
+            deleted=0
+            for i in 1 2 3 4 5; do
+              if gh release delete dev-test-v1 --repo "${{ github.repository }}" --yes --cleanup-tag; then
+                deleted=1
+                break
+              fi
+              echo "WARNING: gh release delete dev-test-v1 attempt $i failed; retrying in $((i * 5))s..."
+              sleep $((i * 5))
+            done
+            if [ "$deleted" != "1" ]; then
+              echo "ERROR: Failed to delete existing dev-test-v1 release after 5 attempts!"
+              exit 1
+            fi
+            sleep 3
+          fi
+          created=0
+          for i in 1 2 3; do
+            if gh release create dev-test-v1 /tmp/dev_super/* \
+              --repo "${{ github.repository }}" --prerelease \
+              --title "[Internal Dev Test] Incremental super.img — DO NOT FLASH PUBLICLY" \
+              --notes "Internal incremental super.img test build from rev ${{ github.sha }} (targets=$BUILD_TARGETS). Do NOT flash publicly until real-device verification completes."; then
+              created=1
+              break
+            fi
+            echo "WARNING: gh release create dev-test-v1 attempt $i failed; retrying in $((i * 10))s..."
+            gh release delete dev-test-v1 --repo "${{ github.repository }}" --yes --cleanup-tag >/dev/null 2>&1 || true
+            sleep $((i * 10))
+          done
+          [ "$created" = "1" ] || { echo "ERROR: Failed to publish dev-test-v1 after 3 attempts!"; exit 1; }
           rm -rf /tmp/dev_super
 
       - name: Assemble One-Click Flash Package and publish v1.0.0 release
