@@ -42,7 +42,9 @@ def adb_shell_root(adb: str, serial: str | None, cmd: str) -> str:
     full = [adb]
     if serial:
         full.extend(["-s", serial])
-    full.extend(["shell", "su", "-c", cmd])
+    # Pass a single-quoted shell command string so adb's outer sh does not expand $(...) before su runs.
+    quoted = cmd.replace("'", "'\"'\"'")
+    full.extend(["shell", f"su -c '{quoted}'"])
     r = subprocess.run(full, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=15)
     return r.stdout.strip()
 
