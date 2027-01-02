@@ -22,18 +22,7 @@ import tempfile
 import zipfile
 from pathlib import Path
 
-DEL_APPS = (
-    "Melody",
-    "Health",
-    "BackupAndRestore",
-    "OcrScanner",
-    "OplusDocumentsReader",
-    "OppoTranslation",
-    "Shortcuts",
-)
-
-# Verified directly from Fix 7 super.img system_a EROFS main APK AndroidManifest.xml
-# (see diag/fix8_research.md section 2).
+# Verified against Fix 7, PJZ110 donor and the pinned O Relax 2.2.35 APK.
 KNOWN_PACKAGES: dict[str, str] = {
     "Melody": "com.oplus.melody",
     "Health": "com.heytap.health",
@@ -42,7 +31,10 @@ KNOWN_PACKAGES: dict[str, str] = {
     "OplusDocumentsReader": "andes.oplus.documentsreader",
     "OppoTranslation": "com.coloros.translate",
     "Shortcuts": "com.coloros.shortcuts",
+    "OPPOStore": "com.oppo.store",
+    "ORelax": "com.coloros.relax",
 }
+DEL_APPS = tuple(KNOWN_PACKAGES)
 
 _RES_XML_TYPE = 0x0003
 _RES_STRING_POOL_TYPE = 0x0001

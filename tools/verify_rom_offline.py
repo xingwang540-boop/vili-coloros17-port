@@ -15,6 +15,8 @@ import subprocess
 import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
+from install_delapps_dirty import KNOWN_PACKAGES, parse_apk_package_name
+from prepare_orelax import verify as verify_orelax
 from rom_targets import PARTITIONS, parse_targets
 
 
@@ -231,6 +233,20 @@ def check_boot_defaults(tree: Path, repo: Path, rc: str) -> None:
     print("  [PASS] vili_boot_defaults.sh hook and script verified")
 
 
+def check_del_apps(root: Path) -> None:
+    """Use the same package identities for clean builds and dirty-flash installs."""
+    for app, expected in KNOWN_PACKAGES.items():
+        files = list((root / app).glob("*.apk"))
+        if len(files) != 1 or not files[0].is_file() or files[0].is_symlink():
+            raise SystemExit(f"FAIL: expected one regular APK in {root / app}")
+        actual = parse_apk_package_name(files[0])
+        if actual != expected:
+            raise SystemExit(f"FAIL: {files[0]} has package {actual!r}, expected {expected!r}")
+        if app == "ORelax":
+            verify_orelax(files[0])
+    print(f"  [PASS] {len(KNOWN_PACKAGES)} del-app manifests verified")
+
+
 def main() -> None:
     args = sys.argv[1:]
     targets = list(PARTITIONS)
@@ -419,16 +435,15 @@ def main() -> None:
             ("system/my_stock/priv-app/KeKeUserCenter", "OPPO/HeyTap Account Center"),
             ("system/my_stock/app/CardService", "ColorOS Fluid Cloud / CardService"),
             ("system/my_stock/app/RomUpdate", "ColorOS RUS config database"),
-            ("system/my_stock/del-app/Melody", "OPPO/OnePlus earbud popup & controls (SYS-01)"),
-            ("system/my_stock/del-app/Health", "HeyTap/Oplus Health"),
-            ("system/my_stock/del-app/BackupAndRestore", "ColorOS Backup & Clone Phone"),
-            ("system/my_stock/del-app/OcrScanner", "ColorOS OCR Scanner"),
-            ("system/my_stock/del-app/OplusDocumentsReader", "ColorOS Documents Reader"),
-            ("system/my_stock/del-app/OppoTranslation", "ColorOS Translation"),
-            ("system/my_stock/del-app/Shortcuts", "ColorOS Shortcuts"),
         ):
             if not (tree / req_dir).is_dir():
                 raise SystemExit(f"FAIL: {req_dir} is missing (required for {desc})")
+        check_del_apps(tree / "system/my_stock/del-app")
+        games = tree / "system/my_stock/priv-app/OplusGames/OplusGames.apk"
+        if not games.is_file() or parse_apk_package_name(games) != "com.oplus.games":
+            raise SystemExit("FAIL: missing or incorrect Game Space (OplusGames)")
+        if (tree / "system/my_stock/del-app/Gamecenter").exists():
+            raise SystemExit("FAIL: Game Center should not be bundled with Game Space")
         print("  [PASS] system: /mnt/vendor/my_* symlinks, OnePlus brand, props, XML, init.rc order, overlays, VINTF, KeKeMarket & ColorOS ecosystem apps clean")
 
     if "system_ext" in targets:

@@ -14,6 +14,7 @@ from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import install_delapps_dirty as mod  # noqa: E402
+from verify_rom_offline import check_del_apps  # noqa: E402
 
 
 def build_axml_manifest(package_name: str, utf8: bool = False) -> bytes:
@@ -124,9 +125,13 @@ class FakeAdbEnv:
 
 
 class TestInstallDelAppsDirty(unittest.TestCase):
-    def test_known_packages_match_fix7_manifest_audit(self):
+    def test_known_packages_match_manifest_audit(self):
         self.assertEqual(mod.KNOWN_PACKAGES["Melody"], "com.oplus.melody")
         self.assertEqual(mod.KNOWN_PACKAGES["OplusDocumentsReader"], "andes.oplus.documentsreader")
+        self.assertNotIn("Gamecenter", mod.DEL_APPS)
+        self.assertEqual(mod.KNOWN_PACKAGES["OPPOStore"], "com.oppo.store")
+        self.assertEqual(mod.KNOWN_PACKAGES["ORelax"], "com.coloros.relax")
+        self.assertNotIn("OPBreathMode", mod.DEL_APPS)
         self.assertEqual(set(mod.KNOWN_PACKAGES.keys()), set(mod.DEL_APPS))
 
     def test_axml_parser_utf16_and_utf8(self):
@@ -135,6 +140,23 @@ class TestInstallDelAppsDirty(unittest.TestCase):
             mod.parse_axml_package_name(build_axml_manifest("andes.oplus.documentsreader", utf8=True)),
             "andes.oplus.documentsreader",
         )
+
+    def test_build_gate_rejects_missing_or_substituted_apk(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            for app, pkg in mod.KNOWN_PACKAGES.items():
+                (root / app).mkdir()
+                write_fake_apk(root / app / (app + ".apk"), build_axml_manifest(pkg))
+            with mock.patch("verify_rom_offline.verify_orelax") as verify:
+                check_del_apps(root)
+                verify.assert_called_once_with(root / "ORelax/ORelax.apk")
+            store = root / "OPPOStore/OPPOStore.apk"
+            store.unlink()
+            with self.assertRaisesRegex(SystemExit, "OPPOStore"):
+                check_del_apps(root)
+            write_fake_apk(store, build_axml_manifest("com.heytap.market"))
+            with self.assertRaisesRegex(SystemExit, "com.oppo.store"):
+                check_del_apps(root)
 
     def test_real_cached_apks_if_present(self):
         scratch = Path(r"C:\Users\Andy\.gemini\antigravity\brain\6e12d7ff-e8e8-4016-bd7c-cac779735c53\scratch\fix8_audit")
@@ -153,7 +175,8 @@ class TestInstallDelAppsDirty(unittest.TestCase):
             buf = io.StringIO()
             with mock.patch("sys.stdout", buf):
                 self.assertEqual(mod.main(["--check"]), 0)
-            self.assertIn("7/7 del-app dirs present, 7/7 installed in user 0", buf.getvalue())
+            n = len(mod.DEL_APPS)
+            self.assertIn(f"{n}/{n} del-app dirs present, {n}/{n} installed in user 0", buf.getvalue())
             self.assertEqual(mod.main(["--install", "all"]), 0)
             self.assertEqual(env.install_calls, [])
 

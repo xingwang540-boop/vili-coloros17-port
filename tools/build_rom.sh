@@ -265,12 +265,18 @@ if want_part "system"; then
         fi
     done
 
-    # Retain core ColorOS ecosystem & utility del-apps (Melody for Enco earbud popups/controls,
-    # Health, BackupAndRestore, OcrScanner, OplusDocumentsReader, OppoTranslation, Shortcuts);
-    # only debloat commercial/promotional apps.
+    # Keep donor OPPOStore and the existing OplusGames (Game Space) with their original labels.
+    # OPBreathMode is Zen Space (com.oneplus.brickmode), not O Relax.
+    RELAX_DIR="$TREE/system/my_stock/del-app/ORelax"
+    python3 "$REPO/tools/prepare_orelax.py" "$BASE_IMG/ORelax.apk"
+    install -d -o 0 -g 0 -m 0755 "$RELAX_DIR"
+    install -o 0 -g 0 -m 0644 "$BASE_IMG/ORelax.apk" "$RELAX_DIR/ORelax.apk"
+    label_as "$RELAX_DIR" system_file
+    label_as "$RELAX_DIR/ORelax.apk" system_file
+
     for app in \
         AIPaper BrowserVideo FamilyGuard FinShellWallet Gamecenter \
-        KeKeUserCenterMember OPBreathMode OPCommunity OPPOStore \
+        KeKeUserCenterMember OPBreathMode OPCommunity \
         OplusEmail OplusQuickGame PhoneManagerLite RiderMode; do
         if [ -e "$TREE/system/my_stock/del-app/$app" ]; then
             rm -rf "$TREE/system/my_stock/del-app/$app"

@@ -2,6 +2,20 @@
 
 > **最新狀態（2027-01-02 21:40 HKT）**：實機 `c543703f` 運行 **Fix 8 Final v2（`5c2fd09`）**，`7/7 del-app` 已補裝完成、`com.heytap.market` DE SELinux 已重標至 `0/12` 不符、Enco X3 Melody 原生介面正常運作。**Fix 9 已先行整合 HyperOS 3 Leica 相機 v6.7（`6.7.0002800`，獨立免 LSPosed、`108MP 3:12000x9000`、`Xiaomi 11T Pro` 水印、20 個 vendor Leica LUT、保留 `Aperture` 備份），尚未觸發 CI（須帶 `targets=system,system_ext,product,vendor`）**。
 
+## 2027-01-02 23:03 HKT 遊戲空間、補裝及軟件商店排查
+
+- 實機 user 0 已補裝原 donor OPPO 商城 `com.oppo.store` 5.3.0、O Relax `com.coloros.relax` 2.2.35。後者不在 donor，來自 safeapkdownload.com，和 APKMirror 發佈的檔案 SHA-256、簽名指紋一致，apksigner v2/v3 通過。APK 留於 `scratch/vili-fix9-apps/apks`。OPBreathMode 是禪定空間。用戶要遊戲空間，已卸載的遊戲中心 `com.nearme.gamecenter` 不要重裝。
+- 已啟用手機管家 `com.coloros.phonemanager/com.oplus.phonemanager.FakeActivity` 和原有遊戲助手 10.40.22 `com.oplus.games/com.oplus.assistant.activity.StartActivity`，實測能進 ClearMainActivity 和 JumpSpaceActivity。遊戲助手啟動後自行切到 SpeedUpStartActivity 別名。僅改實機桌面入口，小布語音未複測。需要還原時對相應別名使用 `pm default-state --user 0`。
+- HeyTap 軟件商店 `com.heytap.market` 26.8.60_CN 搜「手机管家」無對應 App。22:56–22:57 逐一用套件 ID 開詳情，手機管家、管家 Lite、計算機、天氣、健康、OPPO 商城、瀏覽器、O Relax、遊戲中心均顯示尚未上架。ONET 主接口 `detail/v4/downloader` 9 次 HTTP 200、contentLength 206，同期微信 4164、京東 5491 且正常顯示安裝／打開。部分 bottom 請求為 -1，亦有 bottom 200 仍未上架。未見可判定原因的業務碼。實機 CN 標記、OnePlus 品牌配 2107113SG 型號（tools/build_rom.sh 628–636），未證實機型篩選。下一步以同版原廠 ColorOS、相同區域及網絡對照相同套件，先勿改機型或清資料。
+- `com.oplus.apprecover/.view.AppRecoverActivity` 實測「無應用」。`/data/oplus/os/removableapp/removable_app_state.xml` 有 15 筆，全為 uninstalled=false，未列遊戲中心、O Relax、OPPO 商城。此清單不能代表商店目錄。
+- 本地 HEAD `9181e72` 上未提交。tools/build_rom.sh 保留 OPPOStore、排除 Gamecenter、加入 O Relax。新增 tools/prepare_orelax.py 優先核對 `$BASE_IMG/ORelax.apk`，缺檔時依賴第三方鏡像，長度及 SHA-256 不符即停。tools/install_delapps_dirty.py、tools/verify_rom_offline.py 與 tools/test_install_delapps_dirty.py 同步 9 項，另核對 OplusGames。8 個測試、9 個實際 manifest、遊戲助手包名、錯檔拒絕、py_compile、sh -n、LF 通過。未跑完整 CI 或驗證新映像容量。未重啟、刷機或改商店資料。
+
+## 2027-01-02 22:29 HKT 截圖應用核對
+
+- 只讀 ADB 檢查主用戶 0。針對清單和相關服務逐包核實 48 個套件為已安裝、未隱藏、未暫停及啟用狀態，含此前補裝的 7/7。電話、短訊、桌面預設為 Contacts、Mms、OplusLauncher。HeyTap 瀏覽器已裝，預設為 Chrome。
+- 未找到獨立 O Relax、OPPO 商城、遊戲中心或完整 FinShellWallet。已裝軟件商店、遊戲空間、TasWallet（有錢包設定與卡片處理入口）。不要把組件存在等同完整支付或卡片可用，NFC 已拆除。小米 MiuiCamera 與 Aperture 都已註冊，未找到 OPPO 原廠相機。僅憑當前安裝路徑不能認定已刷 Fix 9。
+- 相簿 APK 含 AI 編輯、修復及消除插件，便簽與錄音有摘要入口。小布助手、記憶、跨屏互聯、雲服務、帳號和健康均已裝。未測雲端 AI、同步、登入及功能可用性。本次沒有安裝或變更手機。
+
 ## Fix 9 整合進度（待用戶決定是否併入剩餘項目一次 CI）
 
 - **HyperOS 3 Leica Camera v6.7（`MiuiCamera 6.7.0002800`，本 commit）**：
