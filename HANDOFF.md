@@ -1,6 +1,17 @@
 # HANDOFF.md — Xiaomi 11T Pro (`vili`) ColorOS 17 Port
 
-> **最新狀態（2027-01-02 21:40 HKT）**：實機 `c543703f` 運行 **Fix 8 Final v2（`5c2fd09`）**，`7/7 del-app` 已補裝完成、`com.heytap.market` DE SELinux 已重標至 `0/12` 不符、Enco X3 Melody 原生介面正常運作。**Fix 9 已先行整合 HyperOS 3 Leica 相機 v6.7（`6.7.0002800`，獨立免 LSPosed、`108MP 3:12000x9000`、`Xiaomi 11T Pro` 水印、20 個 vendor Leica LUT、保留 `Aperture` 備份），尚未觸發 CI（須帶 `targets=system,system_ext,product,vendor`）**。
+> **最新狀態（2027-01-03 00:35 HKT）**：實機 `c543703f` 運行 **Fix 8 Final v2（`5c2fd09`）** + 臨時驗證模組 `vili_leica_cam_test` v4（已實測通過 108MP 真超清與人像 UI）。**Fix 9 全部可安全收口項目已整合完畢**（Leica 相機 v6.7 v4 `1c0a82d` + Codex 9 項 `del-app` / `OPPOStore` / `O Relax` `ad38084` + HeyTap 軟件商店原生逐 App `OplusModelUtil` 機型白名單 `9fe847a` + 停用 ColorOS `horae` / `sys_thermal_config` 雲控溫控並保留小米硬體溫控 `33f34c3` + 消除 `AEC.AudioxService` 3 秒重建循環 `a789c55`），準備執行單次 Option B 增量 CI（`targets=system,system_ext,product,vendor`）。
+
+## 2027-01-03 00:35 HKT Fix 9 最終收口（已整合進 `main`，待 CI 打包與上機驗收）
+
+- **`1c0a82d`（HyperOS 3 Leica 相機 v6.7 v4，實機已通過測試）**：修復 `classes.dex` `LF1/w3;->a()` 108MP binning 迴圈過早跳出（實拍驗證 `9000×12000` 真 108MP + `Xiaomi 11T Pro` 徠卡浮水印）與 `classes12.dex` `Munch->G6()Z=false` 移除人像模式底部異常黑方塊；全景模式屬 Morpho `libmorpho_sensor_fusion.so` 原廠品牌授權限制（不破解）。刷入 Fix 9 `super.img` 前須卸載/停用臨時 KSU 模組 `vili_leica_cam_test`。
+- **`ad38084`（Codex 補裝與生態清點）**：保留 `OPPOStore`、排除 `Gamecenter`、以固定 SHA-256 併入 `ORelax` 2.2.35，並同步驗證 `OplusGames`（遊戲空間）與 9 個 `del-app` Manifest（8/8 單元測試 PASS）。
+- **`9fe847a`（HeyTap 軟件商店 P1 機型過濾修復）**：反組譯 `KeKeMarket.apk`（9 DEX + 25 `.so`）確認 `libocstool.so` 零讀取 `ro.product.*`，`detail/v4/downloader` 所有 Header（`otaver`/`romName`/`oplusverbs`/`Brand`/`Region`/`OplusBuild`）皆已符合 `PJZ110` CN，唯一差異為 `User-Agent`/`sysUA`/`Ext-System` 讀 `Build.MODEL=2107113SG`；同時確認 `MiuiCamera` 有 44 處讀取 `Build.MODEL/DEVICE/PRODUCT`，故**嚴禁改全局型號**。改採 ColorOS 17 原生 `oplus-framework.jar` `OplusActivityThreadExtImpl -> OplusModelUtil.setCommonLittleTailCptWhiteList()`：`my_manifest/build.prop` 新增 `ro.product.oplus_model=PJZ110`（保留 `ro.product.model=2107113SG`），並於 `system_ext/oplus/oplus_cpt_list.xml` 對應 CPT ID `740`（`char2int("bcm")==740`）新增 `<bcm>com.heytap.market</bcm>`；零重簽 APK、零影響其他 App。
+- **`33f34c3`（停用 ColorOS 軟件／雲控溫控 `horae` + `sys_thermal_config`）**：`system_ext/etc/build.prop` 與 `init/zz_vili_port.rc`（涵蓋髒刷已持久化屬性）設 `persist.sys.horae.enable=0`，徹底停止每 5 秒報 `/proc/shell-temp` 失敗並偽造 `39.0°C` 之 `horae` 守護進程；`my_stock/etc/ThermalServiceConfig/sys_thermal_config.xml` 設 `isOpen=0` / `is_feature_on=0`；**100% 保留**小米 `mi_thermald`、`vendor.thermal-hal` 及 `RomUpdate.apk` 本體。實測 `Battery.apk` `Llb/h;` 本地 `/etc/temperature_profile` 不存在且 `sys.thermal.enable=false`。
+- **`a789c55`（TASK-D `AEC.AudioxService` 3 秒重建循環）**：反組譯 `AudioEffectCenter.apk` `BootCompletedReceiver` 與 `Lf0/b;` 確認直讀 `ro.oplus.audio.effect.type=audiox_merge`（`/my_product/build.prop` 重複出現 2 次）；移除該屬性後開機不再啟動 `AudioxService`，完整保留 `audioeffect_support`、`dualspk_support`、麥克風、藍牙音訊與 Codec2。
+- **兩項深度核查更正（不硬改、誠實記錄）**：
+  1. **自動亮度（`BUG-07`）**：反組譯 `oplus-services.jar` 證實 `mLuxTable size=0` 僅屬未啟用之 `VisualComfortCurveConfig`，主自動亮度 `BrightnessModel.splineCurve`（45 點 `0..180000 lux`）已正確載入；本次重開機後失效係因熱重啟間歇性未枚舉 `tcs3701`（`mLightSensor=null`、`mainLightSensorName=ARC`）加上手動拉滿亮度形成平坦 `dragCurve`（`487–493 nit`）。待 Fix 9 冷開機後檢查 `tcs3701` 枚舉與重置自動亮度開關。
+  2. **Contacts `preInflate` `StackOverflowError`（TASK-1）**：反組譯 `Contacts.apk` `b15.<init>` / `hq6.e` 證實 `table=0` 確為 `Settings.System`（已由 `vili_boot_defaults.sh` 補齊 `8.0`），但背景 `preInflate` 在 `Application` 綁定前呼叫 `ctx.getApplicationContext()` 回傳 `null`，令 `hq6.e()` 提前回傳 `-1.0f` 觸發遞迴；因 `Contacts.apk` 屬 Oplus 簽名系統套件（`57325aba`）且前台打開正常，不重簽 APK。
 
 ## 2027-01-02 23:03 HKT 遊戲空間、補裝及軟件商店排查
 
