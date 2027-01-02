@@ -12,7 +12,6 @@ libhta.so
 libhta_hexagon_runtime_snpe.so
 libhvx_interface.so
 libmiai_portraitsupernight.so
-libmialgoengine.so
 libmialgo_*.so
 libmibokeh_*.so
 libmiocr.so
@@ -29,7 +28,6 @@ libst_sr_models.so
 libxmi_*.so
 libxml2_vendor.so
 lib_denoiser3.so
-libcamerapostproc.so
 libcamera_dirty.so
 libcamera_nn_stub.so
 libcamera_scene.so

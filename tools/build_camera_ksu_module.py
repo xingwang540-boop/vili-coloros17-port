@@ -18,8 +18,8 @@ import fetch_patch_miuicamera as fpm  # noqa: E402
 MODULE_PROP = """\
 id=vili_leica_cam_test
 name=Xiaomi 11T Pro (vili) Leica Camera v6.7 Test
-version=v6.7.0002800-vili-test2
-versionCode=670002802
+version=v6.7.0002800-vili-test3
+versionCode=670002803
 author=vili-coloros17-port
 description=Reversible SukiSU/KernelSU live test module for HyperOS 3 Leica Camera v6.7 on ColorOS 17 (keeps Aperture intact).
 """
@@ -103,6 +103,11 @@ allow priv_app_36 vendor_persist_camera_prop file { getattr map open read }
 allow platform_app vendor_persist_camera_prop file { getattr map open read }
 allow platform_app_36 vendor_persist_camera_prop file { getattr map open read }
 
+allow priv_app vendor_camera_sensor_prop file { getattr map open read }
+allow priv_app_36 vendor_camera_sensor_prop file { getattr map open read }
+allow platform_app vendor_camera_sensor_prop file { getattr map open read }
+allow platform_app_36 vendor_camera_sensor_prop file { getattr map open read }
+
 allow priv_app vendor_camera_data_file dir { append map open read write search add_name remove_name getattr }
 allow priv_app_36 vendor_camera_data_file dir { append map open read write search add_name remove_name getattr }
 allow platform_app vendor_camera_data_file dir { append map open read write search add_name remove_name getattr }
@@ -127,12 +132,6 @@ allow priv_app vendor_qdsp_device chr_file { ioctl open read write getattr }
 allow priv_app_36 vendor_qdsp_device chr_file { ioctl open read write getattr }
 allow platform_app vendor_qdsp_device chr_file { ioctl open read write getattr }
 allow platform_app_36 vendor_qdsp_device chr_file { ioctl open read write getattr }
-
-# KSU TEST-ONLY (NEVER add to ROM CIL): Fix 8 read-only EROFS /vendor still labels libmialgoengine.so as vendor_file.
-allow priv_app vendor_file file { getattr map open read execute }
-allow priv_app_36 vendor_file file { getattr map open read execute }
-allow platform_app vendor_file file { getattr map open read execute }
-allow platform_app_36 vendor_file file { getattr map open read execute }
 """
 
 POST_FS_DATA_SH = """\

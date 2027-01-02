@@ -158,8 +158,8 @@ class TestFetchPatchMiuiCamera(unittest.TestCase):
         dm.fix_header(buf)
         fpm.verify_munch_algoup_dex(bytes(buf))
 
-    def test_ksu_module_constants_v2(self) -> None:
-        self.assertIn("version=v6.7.0002800-vili-test2", bcm.MODULE_PROP.splitlines())
+    def test_ksu_module_constants_v3(self) -> None:
+        self.assertIn("version=v6.7.0002800-vili-test3", bcm.MODULE_PROP.splitlines())
         bcm.validate_system_prop(bcm.SYSTEM_PROP)
         for line in bcm.SYSTEM_PROP.splitlines():
             s = line.strip()
@@ -167,8 +167,26 @@ class TestFetchPatchMiuiCamera(unittest.TestCase):
                 _k, v = s.split("=", 1)
                 self.assertLessEqual(len(v), 91)
         self.assertIn("vendor_persist_camera_prop", bcm.SEPOLICY_RULE)
+        self.assertIn("vendor_camera_sensor_prop", bcm.SEPOLICY_RULE)
+        self.assertNotIn("vendor_file", bcm.SEPOLICY_RULE)
         for stale in ("priv_app_34", "priv_app_35", "priv_app_37"):
             self.assertNotIn(stale, bcm.SEPOLICY_RULE)
+
+    def test_sphal_list_excludes_daemon_postproc_libs(self) -> None:
+        import fnmatch
+        sphal_txt = (
+            Path(__file__).resolve().parent.parent
+            / "camera"
+            / "configs"
+            / "vili_vendor_camera_sphal_libs.txt"
+        ).read_text(encoding="utf-8")
+        patterns = [l.strip() for l in sphal_txt.splitlines() if l.strip() and not l.lstrip().startswith("#")]
+        for forbidden in ("libmialgoengine.so", "libcamerapostproc.so"):
+            for pat in patterns:
+                self.assertFalse(
+                    fnmatch.fnmatch(forbidden, pat),
+                    f"Daemon lib {forbidden} must not match sphal pattern {pat!r}",
+                )
 
     def test_verify_apk_rejects_missing_file(self) -> None:
         with self.assertRaises(ValueError):
