@@ -155,15 +155,78 @@ def patch_icharger_connect_in_jar(jar: Path, check_only: bool) -> bool:
     return True
 
 
+def verify_dex_method_boundaries(dex: bytes, code_off: int, insns_bytes: int) -> None:
+    """Walk Dalvik instruction widths across the method to catch misaligned 2-byte overwrites."""
+    insns_sz = insns_bytes // 2
+    words = struct.unpack_from(f"<{insns_sz}H", dex, code_off)
+    hdr = code_off - 16
+    regs, _ins, _outs, tries_sz, _dbg, _ = struct.unpack_from("<HHHHII", dex, hdr)
+
+    # Exact Dalvik opcode code-unit widths (0..255).
+    w1 = {0x00, 0x01, 0x04, 0x07, 0x0A, 0x0B, 0x0C, 0x0D, 0x0E, 0x0F, 0x10, 0x11, 0x12, 0x1D, 0x1E, 0x27, 0x28}
+    w1.update(range(0x7B, 0x90))
+    w1.update(range(0xB0, 0xD0))
+    w2 = {0x02, 0x05, 0x08, 0x13, 0x15, 0x16, 0x19, 0x1A, 0x1C, 0x1F, 0x20, 0x21, 0x22, 0x23, 0x29}
+    w2.update(range(0x2D, 0x6E))
+    w2.update(range(0x90, 0xB0))
+    w2.update(range(0xD0, 0xE3))
+    w3 = {0x03, 0x06, 0x09, 0x14, 0x17, 0x1B, 0x24, 0x25, 0x26, 0x2A, 0x2B, 0x2C, 0x6E, 0x6F, 0x70, 0x71, 0x72, 0x74, 0x75, 0x76, 0x77, 0x78}
+    w5 = {0x18}
+
+    boundaries: set[int] = set()
+    pc = 0
+    while pc < insns_sz:
+        boundaries.add(pc)
+        word = words[pc]
+        op = word & 0xFF
+        if word == 0x0100:  # packed-switch-payload
+            cnt = words[pc + 1]
+            step = 4 + cnt * 2
+        elif word == 0x0200:  # sparse-switch-payload
+            cnt = words[pc + 1]
+            step = 2 + cnt * 4
+        elif word == 0x0300:  # fill-array-data-payload
+            ew = words[pc + 1]
+            sz = words[pc + 2] | (words[pc + 3] << 16)
+            step = 4 + (sz * ew + 1) // 2
+        elif op in w1:
+            step = 1
+        elif op in w2:
+            step = 2
+        elif op in w3:
+            step = 3
+            if op in (0x03, 0x06, 0x09):  # move/16 vAA, vBBBB
+                if words[pc + 1] >= regs or words[pc + 2] >= regs:
+                    raise ValueError(f"move/16 register out of range at +{pc}: v{words[pc+1]}, v{words[pc+2]} (regs={regs})")
+        elif op in w5:
+            step = 5
+        else:
+            raise ValueError(f"Unknown Dalvik opcode {op:#04x} (word {word:#06x}) at +{pc}")
+        pc += step
+    if pc != insns_sz:
+        raise ValueError(f"Dalvik instruction stream overran method end: pc={pc} != insns_sz={insns_sz}")
+    if tries_sz > 0:
+        t_off = code_off + insns_sz * 2 + (2 if (insns_sz & 1) else 0)
+        for ti in range(tries_sz):
+            start_addr, insn_cnt, _ = struct.unpack_from("<IHH", dex, t_off + ti * 8)
+            if start_addr not in boundaries:
+                raise ValueError(f"try[{ti}] start {start_addr} is inside an instruction!")
+            end_addr = start_addr + insn_cnt
+            if end_addr != insns_sz and end_addr not in boundaries:
+                raise ValueError(f"try[{ti}] end {end_addr} is inside an instruction!")
+
+
 def patch_battery_old_hal_poll_in_jar(jar: Path, check_only: bool) -> bool:
     cls, name, proto = "Lcom/android/server/OplusBatteryService;", "getDataFromHalByOldInterface", "(J)V"
-    ret_void = b"\x0e\x00"  # return-void
+    # Replace full 4-byte `const-string v0, string@xxxx` (1a00 xxxx) with `return-void; nop` (0e00 0000).
+    ret_void_nop = bytes.fromhex("0e000000")
     found = list(dm.hits(str(jar), cls, name, proto))
     if len(found) != 1:
         raise ValueError(f"{cls}.{name}: expected 1 match, found {len(found)}")
     n, d, off, size, _ = found[0]
     code = d[off : off + size]
-    if code.startswith(ret_void):
+    if code.startswith(ret_void_nop):
+        verify_dex_method_boundaries(d, off, size)
         print(f"  getDataFromHalByOldInterface: already patched ({n})")
         return True
     if check_only:
@@ -172,23 +235,27 @@ def patch_battery_old_hal_poll_in_jar(jar: Path, check_only: bool) -> bool:
     if size < 4 or code[0:2] != b"\x1a\x00":
         raise ValueError(f"getDataFromHalByOldInterface: unexpected prologue {code[:12].hex()}")
     b = bytearray(d)
-    b[off : off + len(ret_void)] = ret_void
+    b[off : off + len(ret_void_nop)] = ret_void_nop
+    verify_dex_method_boundaries(bytes(b), off, size)
     dm.fix_header(b)
     dm.rewrite(str(jar), {n: bytes(b)})
-    print(f"  getDataFromHalByOldInterface: patched -> return-void ({n})")
+    print(f"  getDataFromHalByOldInterface: patched -> return-void; nop ({n})")
     return True
 
 
 def patch_theia_powerkey_in_jar(jar: Path, check_only: bool) -> bool:
     cls, name, proto = "Lcom/android/server/theia/TheiaUtil;", "notePowerkeyProcessStagePoint", "(Ljava/lang/String;)V"
-    ret_void = b"\x0e\x00"  # return-void
+    # Replace full 4-byte `if-nez v2, +3` (3902 0300) with `return-void; nop` (0e00 0000).
+    # Leaving 0300 behind would decode as `move/16` (3 code units) and trigger ART VerifyError!
+    ret_void_nop = bytes.fromhex("0e000000")
     expected_prologue = bytes.fromhex("39020300")  # if-nez v2, +3
     found = list(dm.hits(str(jar), cls, name, proto))
     if len(found) != 1:
         raise ValueError(f"{cls}.{name}: expected 1 match, found {len(found)}")
     n, d, off, size, _ = found[0]
     code = d[off : off + size]
-    if code.startswith(ret_void):
+    if code.startswith(ret_void_nop):
+        verify_dex_method_boundaries(d, off, size)
         print(f"  notePowerkeyProcessStagePoint: already patched ({n})")
         return True
     if check_only:
@@ -197,10 +264,11 @@ def patch_theia_powerkey_in_jar(jar: Path, check_only: bool) -> bool:
     if size < 8 or code[0:4] != expected_prologue:
         raise ValueError(f"notePowerkeyProcessStagePoint: unexpected prologue {code[:12].hex()}")
     b = bytearray(d)
-    b[off : off + len(ret_void)] = ret_void
+    b[off : off + len(ret_void_nop)] = ret_void_nop
+    verify_dex_method_boundaries(bytes(b), off, size)
     dm.fix_header(b)
     dm.rewrite(str(jar), {n: bytes(b)})
-    print(f"  notePowerkeyProcessStagePoint: patched -> return-void ({n})")
+    print(f"  notePowerkeyProcessStagePoint: patched -> return-void; nop ({n})")
     return True
 
 
