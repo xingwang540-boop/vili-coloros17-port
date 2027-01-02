@@ -237,6 +237,7 @@ def verify_munch_algoup_dex(dex: bytes) -> None:
         "R7": ((0x1012, 0x000F), "isSupportAlgoUp=true"),
         "o5": ((0x0012, 0x000F), "MIVI2=false"),
         "s5": ((0x1012, 0x000F), "Macro=true"),
+        "G6": ((0x0012, 0x000F), "isSupportUltraWideBokeh=false"),
     }
     for meth_name, (want_words, desc) in expectations.items():
         matches = list(parsed.find("Lcom/mi/device/Munch;", meth_name, "()Z"))
@@ -250,6 +251,77 @@ def verify_munch_algoup_dex(dex: bytes) -> None:
             raise ValueError(
                 f"classes12.dex: Munch->{meth_name}()Z ({desc}) expected {want_words!r}, got {got_words!r}"
             )
+
+
+def _find_picture_size_loop_patch_offset(dex: bytes, off: int, size: int) -> tuple[int, str]:
+    """Locate the premature loop-break `goto +2` after rejecting an oversized candidate in LF1/w3;->a.
+
+    When LF1/w3;->a(List, float ratio, int limit, int mode) scans sizes descending (12000x9000 first)
+    with Common.n0()F == 0.0f (v12 == 0) and area > limit (e.g., 108MP > 6000*4500 binning limit),
+    it sets v6 = null and executes `goto +2` to `if-nez v12, -28`, breaking out with Size(0, 0)
+    instead of continuing the loop to find 4000x3000. Lo6/n;->o() then fabricates unsupported 6000x4500.
+    Patching `goto +2` (0x0228) -> `goto -26` (0xe628) jumps to the loop-continue block (const/4 v3, 2;
+    const/4 v4, 1; goto loop_head), matching the high-accuracy branch's `if-eqz v7, loop_head` behavior.
+    """
+    words = struct.unpack_from(f"<{size // 2}H", dex, off)
+    # Anchor (10 code units = 20 bytes) at normal-accuracy limit check:
+    #   +0: cmp-long v3, v10, v3   (0331 030a)
+    #   +2: if-gtz v3, +3          (033c 0003)
+    #   +4: goto +3                (0328)
+    #   +5: move-object v6, v5     (5607)
+    #   +6: goto +2 (0228) OR goto -26 (e628)
+    #   +7: move-object v6, v8     (8607)
+    #   +8: if-nez v12, -28        (0c39 ffe4)
+    hits: list[tuple[int, str]] = []
+    for k in range(26, len(words) - 9):
+        if (
+            words[k] == 0x0331
+            and words[k + 1] == 0x030A
+            and words[k + 2] == 0x033C
+            and words[k + 3] == 0x0003
+            and words[k + 4] == 0x0328
+            and words[k + 5] == 0x5607
+            and words[k + 7] == 0x8607
+            and words[k + 8] == 0x0C39
+            and words[k + 9] == 0xFFE4
+        ):
+            # Target of `if-nez v12, -28` (and patched `goto -26`) is k + 8 - 28 = k - 20.
+            cont_pc = k - 20
+            if cont_pc < 0 or words[cont_pc : cont_pc + 3] != (0x2312, 0x1412, 0x9E28):
+                continue
+            if words[k + 6] == 0x0228:
+                hits.append((off + (k + 6) * 2, "unpatched"))
+            elif words[k + 6] == 0xE628:
+                hits.append((off + (k + 6) * 2, "patched"))
+    if len(hits) != 1:
+        raise ValueError(
+            f"classes.dex LF1/w3;->a: expected 1 binning-size loop guard pattern, found {len(hits)}: {hits}"
+        )
+    return hits[0]
+
+
+def patch_classes0_dex(dex: bytes, check_only: bool = False) -> tuple[bytes, str]:
+    parsed = dm.Dex(dex)
+    matches = list(parsed.find("LF1/w3;", "a", "(Ljava/util/List;FII)Landroid/util/Size;"))
+    if len(matches) != 1:
+        raise ValueError(
+            f"classes.dex: expected 1 LF1/w3;->a(List,F,I,I)Size method, found {len(matches)}"
+        )
+    off, size, _proto = matches[0]
+    patch_pos, state = _find_picture_size_loop_patch_offset(dex, off, size)
+    if state == "patched":
+        verify_dex_method_boundaries(dex, off, size)
+        verify_dex_checksums(dex, "classes.dex")
+        return dex, f"already patched at {patch_pos:#x}"
+    if check_only:
+        raise ValueError(f"classes.dex LF1/w3;->a NOT patched (break jump at {patch_pos:#x})")
+    buf = bytearray(dex)
+    struct.pack_into("<H", buf, patch_pos, 0xE628)  # goto -26 -> loop continue
+    verify_dex_method_boundaries(bytes(buf), off, size)
+    dm.fix_header(buf)
+    result = bytes(buf)
+    verify_dex_checksums(result, "classes.dex")
+    return result, f"patched at {patch_pos:#x}"
 
 
 def _find_ldw_a_m_patch_offset(dex: bytes, off: int, size: int) -> tuple[int, str]:
@@ -344,6 +416,20 @@ def patch_classes12_dex(dex: bytes, work_dir: Path) -> bytes:
     munch_txt, r7_count = r7_re.subn(r"\g<1>1\g<2>", munch_txt)
     if r7_count != 1:
         raise ValueError(f"Munch.smali: expected 1 R7()Z const/4 p0/v0, 0x0 block, found {r7_count}")
+
+    # Disable CommonKseries->G6()Z (isSupportUltraWideBokeh) on vili: Camera 5 is fixed-1x Wide+UW depth
+    # bokeh with no telephoto/UW bokeh switch, so G6()Z=true renders a broken dark square item 34 box in
+    # Portrait UI and triggers invalid Portrait focal-length zoom queries.
+    if re.search(r"\.method\s+public\s+(?:final\s+)?G6\(\)Z\b", munch_txt):
+        raise ValueError("Munch.smali: unexpected pre-existing G6()Z override")
+    munch_txt = (
+        munch_txt.rstrip()
+        + "\n\n.method public G6()Z\n"
+        + "    .registers 1\n\n"
+        + "    const/4 p0, 0x0\n\n"
+        + "    return p0\n"
+        + ".end method\n"
+    )
     munch_smali.write_text(munch_txt, encoding="utf-8")
 
     patch_dir = smali_dir / "com" / "leicamod" / "patch"
@@ -371,7 +457,7 @@ def patch_classes12_dex(dex: bytes, work_dir: Path) -> bytes:
             raise ValueError(f"classes12_patched.dex: still contains forbidden literal {bad!r}")
     verify_dex_checksums(patched, "classes12.dex")
     verify_munch_algoup_dex(patched)
-    print(f"  [PASS] classes12.dex patched (AlgoUp(R7)=1, UltraHD {OLD_ULTRA_HD}->{NEW_ULTRA_HD}, watermark '{OLD_DEVICE_WM}'->'{NEW_DEVICE_WM}' x{wm_replaced})")
+    print(f"  [PASS] classes12.dex patched (AlgoUp(R7)=1, UltraWideBokeh(G6)=0, UltraHD {OLD_ULTRA_HD}->{NEW_ULTRA_HD}, watermark '{OLD_DEVICE_WM}'->'{NEW_DEVICE_WM}' x{wm_replaced})")
     return patched
 
 
@@ -380,13 +466,16 @@ def verify_patched_apk(apk_path: Path, verify_sig: bool = True) -> None:
         raise ValueError(f"APK not found: {apk_path}")
     with zipfile.ZipFile(apk_path, "r") as z:
         names = set(z.namelist())
-        for req in ("AndroidManifest.xml", "resources.arsc", "classes2.dex", "classes12.dex"):
+        for req in ("AndroidManifest.xml", "resources.arsc", "classes.dex", "classes2.dex", "classes12.dex"):
             if req not in names:
                 raise ValueError(f"{apk_path.name}: missing {req}")
         for info in z.infolist():
             if info.filename == "resources.arsc" or (info.filename.startswith("lib/arm64-v8a/") and info.filename.endswith(".so")):
                 if info.compress_type != zipfile.ZIP_STORED:
                     raise ValueError(f"{apk_path.name}: {info.filename} must be ZIP_STORED (got {info.compress_type})")
+        c0 = z.read("classes.dex")
+        _d0, msg0 = patch_classes0_dex(c0, check_only=True)
+        print(f"  [PASS] {apk_path.name} classes.dex: {msg0}")
         c2 = z.read("classes2.dex")
         _d, msg = patch_classes2_dex(c2, check_only=True)
         print(f"  [PASS] {apk_path.name} classes2.dex: {msg}")
@@ -399,7 +488,7 @@ def verify_patched_apk(apk_path: Path, verify_sig: bool = True) -> None:
         for bad in (OLD_ULTRA_HD.encode(), OLD_DEVICE_WM.encode()):
             if bad in c12:
                 raise ValueError(f"{apk_path.name} classes12.dex: still contains {bad!r}")
-        print(f"  [PASS] {apk_path.name} classes12.dex: AlgoUp(R7)=1, UltraHD={NEW_ULTRA_HD}, WM={NEW_DEVICE_WM}")
+        print(f"  [PASS] {apk_path.name} classes12.dex: AlgoUp(R7)=1, UltraWideBokeh(G6)=0, UltraHD={NEW_ULTRA_HD}, WM={NEW_DEVICE_WM}")
 
     if verify_sig and shutil.which("apksigner"):
         subprocess.run(["apksigner", "verify", "--verbose", str(apk_path)], check=True, stdout=subprocess.DEVNULL)
@@ -409,13 +498,20 @@ def verify_patched_apk(apk_path: Path, verify_sig: bool = True) -> None:
         print(f"  [PASS] zipalign -c -p 4 {apk_path.name}")
 
 
-def repack_and_sign_apk(src_apk: Path, c2_new: bytes, c12_new: bytes, work_dir: Path, out_apk: Path) -> None:
+def repack_and_sign_apk(
+    src_apk: Path,
+    c0_new: bytes,
+    c2_new: bytes,
+    c12_new: bytes,
+    work_dir: Path,
+    out_apk: Path,
+) -> None:
     unaligned = work_dir / "MiuiCamera_unaligned.apk"
     aligned = work_dir / "MiuiCamera_aligned.apk"
     unaligned.unlink(missing_ok=True)
     aligned.unlink(missing_ok=True)
 
-    repl = {"classes2.dex": c2_new, "classes12.dex": c12_new}
+    repl = {"classes.dex": c0_new, "classes2.dex": c2_new, "classes12.dex": c12_new}
     with zipfile.ZipFile(src_apk, "r") as zin, zipfile.ZipFile(unaligned, "w") as zout:
         for info in zin.infolist():
             if SIG_ENTRY_RE.match(info.filename):
@@ -530,14 +626,17 @@ def main() -> None:
         print("  [SKIP] libgui_shim_miuicamera.so compile (--skip-compile)")
 
     with zipfile.ZipFile(raw_apk, "r") as z:
+        c0_raw = z.read("classes.dex")
         c2_raw = z.read("classes2.dex")
         c12_raw = z.read("classes12.dex")
+    c0_patched, c0_msg = patch_classes0_dex(c0_raw, check_only=False)
+    print(f"  [PASS] classes.dex {c0_msg}")
     c2_patched, c2_msg = patch_classes2_dex(c2_raw, check_only=False)
     print(f"  [PASS] classes2.dex {c2_msg}")
 
     if not args.skip_java:
         c12_patched = patch_classes12_dex(c12_raw, work_dir)
-        repack_and_sign_apk(raw_apk, c2_patched, c12_patched, work_dir, out_apk)
+        repack_and_sign_apk(raw_apk, c0_patched, c2_patched, c12_patched, work_dir, out_apk)
         verify_patched_apk(out_apk)
     else:
         print("  [SKIP] classes12.dex smali patch & APK signing (--skip-java)")

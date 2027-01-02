@@ -22,6 +22,22 @@ CACHED_AUDIT_DIR = Path(
 
 
 class TestFetchPatchMiuiCamera(unittest.TestCase):
+    def test_classes0_patch_real_apk_and_idempotency(self) -> None:
+        apk = CACHED_AUDIT_DIR / "MiuiCamera_sky_v67.apk"
+        if not apk.is_file():
+            self.skipTest(f"Cached APK not present: {apk}")
+        with zipfile.ZipFile(apk, "r") as z:
+            c0_raw = z.read("classes.dex")
+        patched, msg = fpm.patch_classes0_dex(c0_raw, check_only=False)
+        self.assertIn("patched at", msg)
+        self.assertNotEqual(patched, c0_raw)
+        # Check-only passes on patched DEX and rejects unpatched DEX.
+        patched2, msg2 = fpm.patch_classes0_dex(patched, check_only=True)
+        self.assertIn("already patched", msg2)
+        self.assertEqual(patched2, patched)
+        with self.assertRaises(ValueError):
+            fpm.patch_classes0_dex(c0_raw, check_only=True)
+
     def test_classes2_patch_real_apk_and_idempotency(self) -> None:
         apk = CACHED_AUDIT_DIR / "MiuiCamera_sky_v67.apk"
         if not apk.is_file():
@@ -139,7 +155,7 @@ class TestFetchPatchMiuiCamera(unittest.TestCase):
         with self.assertRaises(ValueError):
             pvs.camera_prop(unprunable)
 
-    def test_verify_munch_algoup_dex_rejects_unpatched_and_accepts_patched(self) -> None:
+    def test_verify_munch_algoup_dex_rejects_unpatched_and_missing_g6(self) -> None:
         apk = CACHED_AUDIT_DIR / "MiuiCamera_sky_v67.apk"
         if not apk.is_file():
             self.skipTest(f"Cached APK not present: {apk}")
@@ -147,6 +163,7 @@ class TestFetchPatchMiuiCamera(unittest.TestCase):
             c12_raw = z.read("classes12.dex")
         with self.assertRaises(ValueError):
             fpm.verify_munch_algoup_dex(c12_raw)
+        # Even after patching R7()Z=1, raw classes12.dex lacks Munch->G6()Z=0 so validator must reject it.
         parsed = dm.Dex(c12_raw)
         matches = list(parsed.find("Lcom/mi/device/Munch;", "R7", "()Z"))
         self.assertEqual(len(matches), 1)
@@ -156,10 +173,11 @@ class TestFetchPatchMiuiCamera(unittest.TestCase):
         buf = bytearray(c12_raw)
         struct.pack_into("<H", buf, off, 0x1012)
         dm.fix_header(buf)
-        fpm.verify_munch_algoup_dex(bytes(buf))
+        with self.assertRaisesRegex(ValueError, "G6"):
+            fpm.verify_munch_algoup_dex(bytes(buf))
 
-    def test_ksu_module_constants_v3(self) -> None:
-        self.assertIn("version=v6.7.0002800-vili-test3", bcm.MODULE_PROP.splitlines())
+    def test_ksu_module_constants_v4(self) -> None:
+        self.assertIn("version=v6.7.0002800-vili-test4", bcm.MODULE_PROP.splitlines())
         bcm.validate_system_prop(bcm.SYSTEM_PROP)
         for line in bcm.SYSTEM_PROP.splitlines():
             s = line.strip()

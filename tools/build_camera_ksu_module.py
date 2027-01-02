@@ -18,8 +18,8 @@ import fetch_patch_miuicamera as fpm  # noqa: E402
 MODULE_PROP = """\
 id=vili_leica_cam_test
 name=Xiaomi 11T Pro (vili) Leica Camera v6.7 Test
-version=v6.7.0002800-vili-test3
-versionCode=670002803
+version=v6.7.0002800-vili-test4
+versionCode=670002804
 author=vili-coloros17-port
 description=Reversible SukiSU/KernelSU live test module for HyperOS 3 Leica Camera v6.7 on ColorOS 17 (keeps Aperture intact).
 """
