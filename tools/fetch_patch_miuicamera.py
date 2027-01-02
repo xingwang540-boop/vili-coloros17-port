@@ -339,10 +339,11 @@ def patch_classes12_dex(dex: bytes, work_dir: Path) -> bytes:
         raise ValueError(f"Munch.smali: expected 1 occurrence of \"{OLD_ULTRA_HD}\", found {cnt_uhd}")
     munch_txt = munch_txt.replace(f'"{OLD_ULTRA_HD}"', f'"{NEW_ULTRA_HD}"', 1)
 
-    r7_re = re.compile(r"(\.method\s+public\s+R7\(\)Z\b.*?const/4\s+v0,\s+0x)0(\b.*?\.end\s+method)", re.S)
+    # Virtual method R7()Z has registers=1, ins=1, so baksmali prints p0 (or v0 with --use-locals).
+    r7_re = re.compile(r"(\.method\s+public\s+R7\(\)Z\b.*?const/4\s+(?:v0|p0),\s+0x)0(\b.*?\.end\s+method)", re.S)
     munch_txt, r7_count = r7_re.subn(r"\g<1>1\g<2>", munch_txt)
     if r7_count != 1:
-        raise ValueError(f"Munch.smali: expected 1 R7()Z const/4 v0, 0x0 block, found {r7_count}")
+        raise ValueError(f"Munch.smali: expected 1 R7()Z const/4 p0/v0, 0x0 block, found {r7_count}")
     munch_smali.write_text(munch_txt, encoding="utf-8")
 
     patch_dir = smali_dir / "com" / "leicamod" / "patch"
