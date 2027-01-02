@@ -350,6 +350,8 @@ def main() -> None:
         for req in (
             "ro.product.brand=OnePlus",
             "ro.product.manufacturer=OnePlus",
+            "ro.product.model=2107113SG",
+            "ro.product.oplus_model=PJZ110",
             "ro.vendor.oplus.market.name=Xiaomi 11T Pro",
         ):
             if req not in mm_lines:
@@ -455,6 +457,14 @@ def main() -> None:
             if "disabled" not in loc_lines:
                 raise SystemExit("FAIL: loc_sys_service.rc missing 'disabled' directive!")
             print("  [PASS] system_ext: loc_sys_service.rc disabled")
+        cpt_xml = tree / "system_ext/oplus/oplus_cpt_list.xml"
+        if not cpt_xml.is_file():
+            raise SystemExit("FAIL: missing system_ext/oplus/oplus_cpt_list.xml")
+        cpt_root = ET.fromstring(cpt_xml.read_text(encoding="utf-8"))
+        bcms = {el.text.strip() for el in cpt_root.findall("bcm") if el.text}
+        if "com.heytap.market" not in bcms:
+            raise SystemExit("FAIL: system_ext/oplus/oplus_cpt_list.xml missing <bcm>com.heytap.market</bcm>")
+        print("  [PASS] system_ext: oplus_cpt_list.xml has <bcm>com.heytap.market</bcm> (OplusModelUtil CPT 740)")
 
     if "product" in targets:
         rro_specs = [

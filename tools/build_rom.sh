@@ -392,6 +392,37 @@ with open(p, "r+", encoding="utf-8") as f:
 print("  ~ disabled loc_sys_service in system_ext/etc/init/loc_sys_service.rc")
 PY
     fi
+
+    CPT_XML="$TREE/system_ext/oplus/oplus_cpt_list.xml"
+    if [ -f "$CPT_XML" ]; then
+        python3 - "$CPT_XML" <<'PY'
+import pathlib, re, sys
+import xml.etree.ElementTree as ET
+p = pathlib.Path(sys.argv[1])
+s = p.read_text(encoding="utf-8")
+root = ET.fromstring(s)
+bcms = {el.text.strip() for el in root.findall("bcm") if el.text}
+if "com.heytap.market" not in bcms:
+    m = re.search(r'(?m)^([ \t]*)<bcm>[^<]+</bcm>[ \t]*\r?\n', s)
+    if not m:
+        raise SystemExit("ERROR: Could not locate <bcm> anchor in system_ext/oplus/oplus_cpt_list.xml")
+    indent = m.group(1)
+    nl = "\r\n" if "\r\n" in m.group(0) else "\n"
+    ins = f"{indent}<bcm>com.heytap.market</bcm>{nl}"
+    s = s[:m.end()] + ins + s[m.end():]
+    root2 = ET.fromstring(s)
+    if "com.heytap.market" not in {el.text.strip() for el in root2.findall("bcm") if el.text}:
+        raise SystemExit("ERROR: Failed to verify <bcm>com.heytap.market</bcm> after insertion")
+    with open(p, "r+", encoding="utf-8") as f:
+        f.write(s); f.truncate()
+    print("  ~ added <bcm>com.heytap.market</bcm> to system_ext/oplus/oplus_cpt_list.xml (OplusModelUtil CPT 740)")
+else:
+    print("  ~ system_ext/oplus/oplus_cpt_list.xml already has <bcm>com.heytap.market</bcm>")
+PY
+    else
+        echo "ERROR: Missing $CPT_XML!"
+        exit 1
+    fi
 fi
 
 echo "=== [4/10] Patch vendor HALs, framework jars, SurfaceFlinger, OplusPerf, and QSPM libs ==="
@@ -618,7 +649,8 @@ lines = p.read_text(encoding="utf-8", errors="ignore").splitlines()
 drop = (
     "ro.product.first_api_level=", "ro.product.vendor.", "ro.product.odm.",
     "ro.product.bootimage.", "ro.product.device=", "ro.product.name=",
-    "ro.product.model=", "ro.product.marketname=", "ro.product.manufacturer=",
+    "ro.product.model=", "ro.product.oplus_model=", "ro.product.marketname=",
+    "ro.product.manufacturer=",
     "ro.product.brand=", "ro.product.brand.sub=",
     "ro.vendor.oplus.market.name=", "ro.vendor.oplus.market.enname=",
 )
@@ -631,6 +663,8 @@ out += [
     "ro.product.device=vili",
     "ro.product.name=vili",
     "ro.product.model=2107113SG",
+    # Per-app OplusModelUtil (CPT 740 <bcm>) model override for com.heytap.market without altering global ro.product.model
+    "ro.product.oplus_model=PJZ110",
     "ro.product.marketname=Xiaomi 11T Pro",
     "ro.vendor.oplus.market.name=Xiaomi 11T Pro",
     "ro.vendor.oplus.market.enname=Xiaomi 11T Pro",
