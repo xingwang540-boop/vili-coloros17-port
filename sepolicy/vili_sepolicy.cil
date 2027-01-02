@@ -96,6 +96,9 @@
 ; Silence high-volume AVC spam for absent OnePlus HALs and harmless vendor/app probes
 ; (dontaudit keeps access DENIED while stopping ~61k auditd/logd floods per 37 min)
 (dontaudit vendor_hal_perf_default hal_graphics_composer_default (dir (search)))
+; Optional Qualcomm Perf probes observed during camera and launcher startup.
+(dontaudit vendor_hal_perf_default hal_camera_default (file (read)))
+(dontaudit priv_app_36 vendor_hal_perf_hwservice (hwservice_manager (find)))
 (dontaudit system_server default_android_service (service_manager (find)))
 (dontaudit system_server default_android_hwservice (hwservice_manager (find)))
 (dontaudit surfaceflinger default_android_service (service_manager (find)))
