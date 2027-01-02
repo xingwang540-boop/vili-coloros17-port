@@ -137,13 +137,19 @@ jobs:
           ls -lh /work/donor/img /work/prev_imgs
 
       - name: Build & verify ROM (full or incremental)
+        id: build
+        env:
+          REQUESTED_TARGETS: ${{ inputs.targets }}
         run: |
           EXTRA_ARGS=()
           if [ "${{ inputs.mode }}" = "incremental" ]; then
-            EXTRA_ARGS+=(--targets "${{ inputs.targets }}" --prev-imgs /work/prev_imgs)
+            TARGETS=$(python3 tools/rom_targets.py "$REQUESTED_TARGETS")
+            EXTRA_ARGS+=(--targets "$TARGETS" --prev-imgs /work/prev_imgs)
           else
-            EXTRA_ARGS+=(--targets "system,system_ext,product,vendor")
+            TARGETS=system,system_ext,product,vendor
+            EXTRA_ARGS+=(--targets "$TARGETS")
           fi
+          printf 'targets=%s\n' "$TARGETS" >> "$GITHUB_OUTPUT"
           if [ "${{ inputs.build_super }}" != "true" ]; then
             EXTRA_ARGS+=(--skip-super)
           fi
@@ -171,15 +177,16 @@ jobs:
 
       - name: Upload incremental partition images artifact
         if: inputs.mode == 'incremental' && inputs.build_super != true && inputs.publish_release != true
+        env:
+          BUILD_TARGETS: ${{ steps.build.outputs.targets }}
         run: |
           sudo chown -R "$USER:$USER" /work/out
           mkdir -p /tmp/inc_out
-          for p in $(echo "${{ inputs.targets }}" | tr ',' ' '); do
-            if [ -f "/work/out/${p}.img" ]; then
-              cp "/work/out/${p}.img" /tmp/inc_out/
-              sha256sum "/work/out/${p}.img" >> /tmp/inc_out/SHA256SUMS.txt
-            fi
-          done
+          cd /tmp/inc_out
+          for p in ${BUILD_TARGETS//,/ }; do
+            cp "/work/out/${p}.img" .
+            sha256sum "${p}.img"
+          done > SHA256SUMS.txt
           ls -lh /tmp/inc_out
           cat /tmp/inc_out/SHA256SUMS.txt
 
@@ -195,6 +202,7 @@ jobs:
         if: inputs.mode == 'incremental' && inputs.build_super == true && inputs.publish_release != true
         env:
           GH_TOKEN: ${{ github.token }}
+          BUILD_TARGETS: ${{ steps.build.outputs.targets }}
         run: |
           [ -f /work/out/super.img ] || { echo "ERROR: /work/out/super.img missing!"; exit 1; }
           sudo chown -R "$USER:$USER" /work/out
@@ -210,7 +218,7 @@ jobs:
           gh release create dev-test-v1 /tmp/dev_super/* \
             --repo "${{ github.repository }}" --prerelease \
             --title "[Internal Dev Test] Incremental super.img — DO NOT FLASH PUBLICLY" \
-            --notes "Internal incremental super.img test build from rev ${{ github.sha }} (targets=${{ inputs.targets }}). Do NOT flash publicly until real-device verification completes."
+            --notes "Internal incremental super.img test build from rev ${{ github.sha }} (targets=$BUILD_TARGETS). Do NOT flash publicly until real-device verification completes."
           rm -rf /tmp/dev_super
 
       - name: Assemble One-Click Flash Package and publish v1.0.0 release
@@ -247,10 +255,18 @@ jobs:
           chmod +x "$PKG/Flash_Linux_macOS.sh"
           sed -i 's/\r$//' "$PKG"/*.bat
           sed -i 's/$/\r/' "$PKG"/*.bat
-          curl -fsSL "https://dl.google.com/android/repository/platform-tools-latest-windows.zip" -o /tmp/pt-win.zip
+          # Pin the Windows archive and verify the two files used by Clean install.
+          curl -fsSL "https://dl.google.com/android/repository/platform-tools_r37.0.3-win.zip" -o /tmp/pt-win.zip
+          echo "89d108360a3bf2924d3bea837239edaccc22fd6ff5befd3787c4348a9fe4f09d  /tmp/pt-win.zip" | sha256sum -c -
           unzip -q /tmp/pt-win.zip -d "$PKG"
+          (
+            cd "$PKG/platform-tools"
+            printf '%s\n' \
+              '555e63c35a7b4df426aebb69a09d9c30648379bd800f94d4009ccc1f0429f10b  mke2fs.exe' \
+              'ad58a58dcdd24d85055814ca9cac67db89d4e67c434e96774bdce0d0a007d067  mke2fs.conf' | sha256sum -c -
+          )
           rm -f /tmp/pt-win.zip
-          (cd "$PKG" && find images extras platform-tools -maxdepth 2 -type f | sort | xargs sha256sum > BUILD_MANIFEST_SHA256.txt)
+          (cd "$PKG" && find images extras platform-tools -maxdepth 2 -type f -print0 | sort -z | xargs -0 sha256sum > BUILD_MANIFEST_SHA256.txt)
           sudo rm -rf /work/donor /work/prev_imgs /work/out /tmp/vili-cos17-build
           mkdir -p /work/release_assets
           cp flash_template/0_Merge_and_Extract.bat /work/release_assets/0_Merge_and_Extract.bat

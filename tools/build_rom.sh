@@ -22,6 +22,7 @@ while [ $# -gt 0 ]; do
         *) echo "ERROR: Unknown argument: $1"; exit 1 ;;
     esac
 done
+TARGETS=$(python3 "$REPO/tools/rom_targets.py" "$TARGETS")
 
 if [ -z "$ANDROID_JAR" ] || [ ! -f "$ANDROID_JAR" ]; then
     echo "ERROR: Valid android.jar path required (got: '$ANDROID_JAR')"

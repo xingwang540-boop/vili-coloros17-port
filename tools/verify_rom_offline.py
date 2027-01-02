@@ -15,6 +15,7 @@ import subprocess
 import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
+from rom_targets import PARTITIONS, parse_targets
 
 
 def check_selinux_xattrs(part_dir: Path) -> None:
@@ -125,10 +126,13 @@ def check_cne_boot(tree: Path, repo: Path, rc: str) -> None:
 
 def main() -> None:
     args = sys.argv[1:]
-    targets = ["system", "system_ext", "product", "vendor"]
+    targets = list(PARTITIONS)
     if "--targets" in args:
         idx = args.index("--targets")
-        targets = [x.strip() for x in args[idx + 1].split(",") if x.strip()]
+        try:
+            targets = parse_targets(args[idx + 1])
+        except (ValueError, IndexError) as error:
+            raise SystemExit(f"FAIL: invalid --targets: {error}")
         del args[idx : idx + 2]
     if len(args) != 2:
         raise SystemExit("Usage: verify_rom_offline.py [--targets csv] <tree_dir> <repo_root>")
