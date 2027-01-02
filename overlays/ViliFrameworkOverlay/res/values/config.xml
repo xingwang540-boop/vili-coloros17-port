@@ -356,8 +356,9 @@
     <integer name="config_defaultRefreshRateInZone">120</integer>
 
     <!-- An array of arrays of side fingerprint sensor properties relative to each display.
-         Note: this value is temporary and is expected to be queried directly
-         from the HAL in the future. -->
+         FingerprintProvider.getWorkaroundSensorProps() iterates config_sfps_sensor_props via
+         TypedArray.getResourceId(i, 0) and then calls obtainTypedArray(resId), so the nested
+         @array/config_sfps_sensor_props_0 structure MUST be preserved (do not flatten). -->
     <array name="config_sfps_sensor_props">
         <item>@array/config_sfps_sensor_props_0</item>
     </array>
@@ -366,11 +367,16 @@
     <bool name="config_is_powerbutton_fps">true</bool>
 
     <array name="config_sfps_sensor_props_0">
-        <item>local:4630946545580055170</item> <!--item>displayId</item-->
-        <item>1080</item> <!--item>sensorLocationX</item-->
-        <item>915</item> <!--item>sensorLocationY</item-->
-        <item>200</item> <!--item>sensorRadius</item-->
+        <item>local:4630946545580055170</item> <!-- displayId -->
+        <item>1080</item> <!-- sensorLocationX -->
+        <item>915</item> <!-- sensorLocationY -->
+        <item>200</item> <!-- sensorRadius -->
     </array>
+
+    <!-- DisplayDeviceConfig reads the float first. Match level 17 on the
+         Android 1..255 scale, above the panel floor of 222 / 8191. -->
+    <integer name="config_screenBrightnessDoze">17</integer>
+    <item type="dimen" name="config_screenBrightnessDozeFloat" format="float">0.062992126</item>
 
     <!-- Cutout fill -->
     <bool name="config_fillMainBuiltInDisplayCutout">false</bool>

@@ -13,6 +13,7 @@ import os
 import re
 import subprocess
 import sys
+import xml.etree.ElementTree as ET
 from pathlib import Path
 
 
@@ -75,6 +76,22 @@ def check_no_stale_preopt(tree: Path, targets: list[str]) -> None:
             print(f"  STALE preopt/fsv_meta: {s}")
         raise SystemExit("FAIL: Stale preopt/fsv_meta files found!")
     print("  [PASS] Zero stale preopt/fsv_meta files for patched targets")
+
+
+def check_vili_display(repo: Path, rdump: str) -> None:
+    xml = ET.parse(repo / "overlays/ViliFrameworkOverlay/res/values/config.xml")
+    outer = [item.text for item in xml.findall("./array[@name='config_sfps_sensor_props']/item")]
+    attrs = [item.text for item in xml.findall("./array[@name='config_sfps_sensor_props_0']/item")]
+    if outer != ["@array/config_sfps_sensor_props_0"] or attrs != ["local:4630946545580055170", "1080", "915", "200"]:
+        raise SystemExit("FAIL: expected nested config_sfps_sensor_props -> @array/config_sfps_sensor_props_0 with 4 vili side fingerprint properties")
+    level = int(xml.findtext("./integer[@name='config_screenBrightnessDoze']", "0"))
+    value = float(xml.findtext("./item[@name='config_screenBrightnessDozeFloat']", "0"))
+    if level != 17 or not (222 / 8191 < value <= 1 and abs(value - (level - 1) / 254) < 1e-6):
+        raise SystemExit("FAIL: doze float and integer brightness mismatch")
+    for key in ("dimen/config_screenBrightnessDozeFloat", "integer/config_screenBrightnessDoze",
+                "array/config_sfps_sensor_props", "array/config_sfps_sensor_props_0", attrs[0]):
+        if key not in rdump:
+            raise SystemExit(f"FAIL: missing compiled framework overlay resource {key}")
 
 
 def check_cne_boot(tree: Path, repo: Path, rc: str) -> None:
@@ -222,11 +239,18 @@ def main() -> None:
         ext_feat_path = tree / "system/my_product/etc/extension/com.oplus.oplus-feature.xml"
         if ext_feat_path.is_file():
             ext_nc = re.sub(r"<!--.*?-->", "", ext_feat_path.read_text(encoding="utf-8", errors="ignore"), flags=re.S)
-            for req_ef in ("oplus.software.side_fingerprint", "oplus.software.radio.jp_signal_strength"):
+            for req_ef in (
+                "oplus.software.side_fingerprint",
+                "oplus.software.radio.jp_signal_strength",
+                "oplus.software.modify_apk_file_name",
+            ):
                 if not re.search(r'<(?:oplus-)?feature\s+name="' + re.escape(req_ef) + r'"', ext_nc):
                     raise SystemExit(f"FAIL: {req_ef} missing from com.oplus.oplus-feature.xml!")
             if re.search(r'<(?:oplus-)?feature\s+name="oplus\.software\.radio\.nsa_signal_optim"', ext_nc):
                 raise SystemExit("FAIL: oplus.software.radio.nsa_signal_optim is still active in com.oplus.oplus-feature.xml!")
+        sukisu_apk = tree / "system/my_stock/del-app/SukiSU/com.sukisu.nova-preload.apk"
+        if not sukisu_apk.is_file() or (tree / "system/my_stock/del-app/SukiSU/SukiSU.apk").exists():
+            raise SystemExit("FAIL: expected my_stock/del-app/SukiSU/com.sukisu.nova-preload.apk (and no legacy SukiSU.apk)")
         sys_init_txt = (tree / "system/system/etc/init/hw/init.rc").read_text(encoding="utf-8", errors="ignore")
         pos_core = sys_init_txt.find("class_start core")
         pos_hal = sys_init_txt.find("class_start hal")
@@ -272,6 +296,8 @@ def main() -> None:
             if not re.search(r'targetSdkVersion\([^)]*\)=\s*(?:\(type 0x10\)0x25|37\b)', mtree):
                 raise SystemExit(f"FAIL: {apk.name} targetSdkVersion is not 37\n{mtree}")
             rdump = subprocess.check_output(["aapt2", "dump", "resources", str(apk)], text=True)
+            if target_pkg == "android":
+                check_vili_display(repo, rdump)
             for tok in res_tokens:
                 if tok not in rdump:
                     raise SystemExit(f"FAIL: {apk.name} resources missing {tok!r}")

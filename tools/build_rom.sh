@@ -178,13 +178,17 @@ fi
 
 if want_part "system"; then
     mkdir -p "$TREE/system/my_stock/del-app/SukiSU"
-    cp "$BASE_IMG/SukiSU_Nova.apk" "$TREE/system/my_stock/del-app/SukiSU/SukiSU.apk"
-    chown 0:0 "$TREE/system/my_stock/del-app/SukiSU" "$TREE/system/my_stock/del-app/SukiSU/SukiSU.apk"
+    rm -f "$TREE/system/my_stock/del-app/SukiSU/SukiSU.apk"
+    # With oplus.software.modify_apk_file_name enabled, OplusRemovableAppManager.copyPackageToData()
+    # derives the /data/app/<dir> name from the APK stem and copies it to /data/app/<dir>/base.apk,
+    # matching SukiSU Nova's throne_tracker scan (/data/app/com.sukisu.nova-*/base.apk) on clean boot.
+    cp "$BASE_IMG/SukiSU_Nova.apk" "$TREE/system/my_stock/del-app/SukiSU/com.sukisu.nova-preload.apk"
+    chown 0:0 "$TREE/system/my_stock/del-app/SukiSU" "$TREE/system/my_stock/del-app/SukiSU/com.sukisu.nova-preload.apk"
     chmod 755 "$TREE/system/my_stock/del-app/SukiSU"
-    chmod 644 "$TREE/system/my_stock/del-app/SukiSU/SukiSU.apk"
+    chmod 644 "$TREE/system/my_stock/del-app/SukiSU/com.sukisu.nova-preload.apk"
     label_as "$TREE/system/my_stock/del-app/SukiSU" system_file
-    label_as "$TREE/system/my_stock/del-app/SukiSU/SukiSU.apk" system_file
-    echo "  + preloaded my_stock/del-app/SukiSU/SukiSU.apk"
+    label_as "$TREE/system/my_stock/del-app/SukiSU/com.sukisu.nova-preload.apk" system_file
+    echo "  + preloaded my_stock/del-app/SukiSU/com.sukisu.nova-preload.apk"
 
     PLAY_SRC=$(find /mnt/base_product -name "Phonesky.apk" 2>/dev/null | head -n1 || true)
     if [ -n "$PLAY_SRC" ] && [ -f "$PLAY_SRC" ]; then
@@ -558,6 +562,7 @@ add_feats = [
     "oplus.software.side_fingerprint",
     "oplus.software.radio.jp_signal_strength",
     "oplus.software.radio.signal_smooth_disabled",
+    "oplus.software.modify_apk_file_name",
 ]
 for feat_xml in (
     root + "/my_product/etc/permissions/oplus.feature.android.xml",
