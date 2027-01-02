@@ -543,6 +543,10 @@ disable_sub = (
     "oplus.software.display.dual_lightsensor_support",
     "oplus.software.display.dual_sensor_support",
     "oplus.software.radio.nsa_signal_optim",
+    "oplus.software.audio.audiox_support",
+    "oplus.software.audio.audioeffect_support",
+    "oplus.software.audio.effect.combined",
+    "oplus.software.radio.virtualmodem_support",
 )
 for fpath in glob.glob(root + "/my_*/etc/**/*.xml", recursive=True):
     try:

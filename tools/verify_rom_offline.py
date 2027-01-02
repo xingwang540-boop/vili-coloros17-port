@@ -274,6 +274,28 @@ def main() -> None:
                     raise SystemExit(f"FAIL: {req_ef} missing from com.oplus.oplus-feature.xml!")
             if re.search(r'<(?:oplus-)?feature\s+name="oplus\.software\.radio\.nsa_signal_optim"', ext_nc):
                 raise SystemExit("FAIL: oplus.software.radio.nsa_signal_optim is still active in com.oplus.oplus-feature.xml!")
+            if re.search(r'<(?:oplus-)?feature\s+name="oplus\.software\.radio\.virtualmodem_support"', ext_nc):
+                raise SystemExit("FAIL: oplus.software.radio.virtualmodem_support is still active in com.oplus.oplus-feature.xml!")
+        for audio_feat_rel in (
+            "system/my_product/etc/permissions/oplus.product.features_audiox.xml",
+            "system/my_product/etc/permissions/oplus.product.feature_multimedia_unique.xml",
+            "system/my_product/etc/extension/com.oplus.oplus-feature.xml",
+        ):
+            afp = tree / audio_feat_rel
+            if afp.is_file():
+                af_nc = re.sub(r"<!--.*?-->", "", afp.read_text(encoding="utf-8", errors="ignore"), flags=re.S)
+                for bad_af in (
+                    "oplus.software.audio.audiox_support",
+                    "oplus.software.audio.audioeffect_support",
+                    "oplus.software.audio.effect.combined",
+                ):
+                    if re.search(r'<(?:oplus-)?feature\s+name="' + re.escape(bad_af) + r'"', af_nc):
+                        raise SystemExit(f"FAIL: {bad_af} is still active in {audio_feat_rel}!")
+        mm_audio_xml = tree / "system/my_product/etc/permissions/oplus.product.feature_multimedia_unique.xml"
+        if mm_audio_xml.is_file():
+            mm_nc = re.sub(r"<!--.*?-->", "", mm_audio_xml.read_text(encoding="utf-8", errors="ignore"), flags=re.S)
+            if not re.search(r'<(?:oplus-)?feature\s+name="oplus\.software\.audio\.dualspk_support"', mm_nc):
+                raise SystemExit("FAIL: oplus.software.audio.dualspk_support missing from oplus.product.feature_multimedia_unique.xml!")
         sukisu_apk = tree / "system/my_stock/del-app/SukiSU/com.sukisu.nova-preload.apk"
         if not sukisu_apk.is_file() or (tree / "system/my_stock/del-app/SukiSU/SukiSU.apk").exists():
             raise SystemExit("FAIL: expected my_stock/del-app/SukiSU/com.sukisu.nova-preload.apk (and no legacy SukiSU.apk)")
