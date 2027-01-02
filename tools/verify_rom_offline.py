@@ -337,11 +337,15 @@ def main() -> None:
                 af_nc = re.sub(r"<!--.*?-->", "", afp.read_text(encoding="utf-8", errors="ignore"), flags=re.S)
                 for bad_af in (
                     "oplus.software.audio.audiox_support",
-                    "oplus.software.audio.audioeffect_support",
                     "oplus.software.audio.effect.combined",
                 ):
                     if re.search(r'<(?:oplus-)?feature\s+name="' + re.escape(bad_af) + r'"', af_nc):
                         raise SystemExit(f"FAIL: {bad_af} is still active in {audio_feat_rel}!")
+        ax_xml = tree / "system/my_product/etc/permissions/oplus.product.features_audiox.xml"
+        if ax_xml.is_file():
+            ax_nc = re.sub(r"<!--.*?-->", "", ax_xml.read_text(encoding="utf-8", errors="ignore"), flags=re.S)
+            if not re.search(r'<(?:oplus-)?feature\s+name="oplus\.software\.audio\.audioeffect_support"', ax_nc):
+                raise SystemExit("FAIL: oplus.software.audio.audioeffect_support missing from oplus.product.features_audiox.xml!")
         mm_audio_xml = tree / "system/my_product/etc/permissions/oplus.product.feature_multimedia_unique.xml"
         if mm_audio_xml.is_file():
             mm_nc = re.sub(r"<!--.*?-->", "", mm_audio_xml.read_text(encoding="utf-8", errors="ignore"), flags=re.S)
