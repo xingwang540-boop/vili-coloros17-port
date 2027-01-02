@@ -1,0 +1,49 @@
+name: Build vili Leica Camera v6.7 KSU Test Module
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-camera-module:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install lightweight Android & cross-compile tools
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq \
+            openjdk-21-jdk-headless gcc-aarch64-linux-gnu zipalign apksigner python3
+
+      - name: Fetch, patch, compile shim & sign Leica Camera v6.7
+        run: |
+          python3 tools/fetch_patch_miuicamera.py \
+            --work-dir /tmp/miuicamera \
+            --out-dir /tmp/miuicamera_out \
+            --shim-src camera/shims/libgui_shim_miuicamera.c
+          python3 tools/fetch_patch_miuicamera.py \
+            --check-apk /tmp/miuicamera_out/system/priv-app/MiuiCamera/MiuiCamera.apk
+
+      - name: Build reversible SukiSU/KernelSU module ZIP
+        run: |
+          mkdir -p /tmp/out
+          python3 tools/build_camera_ksu_module.py \
+            --repo-root "$PWD" \
+            --cam-out /tmp/miuicamera_out \
+            --output /tmp/out/vili-leica-camera-v6.7-ksu-test.zip
+          (cd /tmp/out && sha256sum vili-leica-camera-v6.7-ksu-test.zip > SHA256SUMS.txt)
+          cat /tmp/out/SHA256SUMS.txt
+          ls -lh /tmp/out
+
+      - name: Upload KSU test module artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: vili-leica-camera-v6.7-ksu-test
+          path: /tmp/out
+          retention-days: 7
