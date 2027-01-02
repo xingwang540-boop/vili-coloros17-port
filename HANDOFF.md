@@ -1,6 +1,21 @@
 # HANDOFF.md — Xiaomi 11T Pro (`vili`) ColorOS 17 Port
 
-> 更新於 2027-01-02 19:16 HKT。**Fix 8 Final（基於 Fix 8 `6089d3d` 整合追加任務 `TASK-A`–`TASK-I`，`96b0706`）** 已通過 **[CI Run 53286567107](https://github.com/xingwang540-boop/vili-coloros17-port/actions/runs/53286567107)**（24m25s），並已下載校驗 `super.img` 至獨立 `scratch\vili-fix8-final\` 目錄。**回退版本保留**：`scratch\vili-fix8\super.img`（CI `53282028617`，SHA-256 `88be9aa8...`）、`vili-fix7`、`vili-fix6` 均完好未覆蓋。實機 `c543703f` 仍為 Fix 6（`82e3fd5`），尚未授權刷機。
+> 更新於 2027-01-02 20:30 HKT。**Fix 8 Final v2（`5c2fd09`，[CI Run 53292592837](https://github.com/xingwang540-boop/vili-coloros17-port/actions/runs/53292592837)）已成功髒刷上實機 `c543703f` 並完成開機唯讀基線驗證**！`uid=0(root)`、`Enforcing`、`DarkMode_BackgroundMaxL_System=8.0`、CNE/`traced`/指紋/Codec2=4/AOD/`tcs3701` 全部在線，`DmtpClient` `radio` dmesg AVC 歸 `0`、`TheiaUtil` 喚醒 NPE 與 `OplusBatteryService` 風暴大幅清零，7/7 `del-app` 全部就位（待用戶授權補裝與重標商店 DE）。
+
+## Fix 8 Final v2 實機上機記錄（已驗證開機）
+
+- **Hotfix `5c2fd09`**：修補首版 Fix 8 Final（`96b0706`）中 Patch #6/#7 只蓋寫 2 bytes 遺留 `0300` (`move/16 v14, v99`) 引發 `PowerManagerService` `VerifyError` 的問題，改為完整 4-byte `0e000000`（`return-void; nop`）並加入 Dalvik 指令邊界校驗器。
+- **CI 與成品**：[CI Run 53292592837](https://github.com/xingwang540-boop/vili-coloros17-port/actions/runs/53292592837) **SUCCESS**（30m57s），`BUILD_REVISION.txt` = `source_rev=5c2fd09b06fb92fc4f882215fe031f85e81bd8c7`。本機 `C:\Users\Andy\.gemini\antigravity\brain\6e12d7ff-e8e8-4016-bd7c-cac779735c53\scratch\vili-fix8-final-v2\super.img`（`7,908,359,228 B`，SHA-256 `8cda5ad99759731953b3601064e56282fa26041386f30c754a18b37d59b6b689`，sparse `0xed26ff3a`，238 chunks，餘量 `1,141.0 MiB`）。
+- **實機開機唯讀驗收（`c543703f`，開機 5 分鐘）**：
+  - **核心穩定 PASS**：`uid=0(root)`、`Enforcing`、`init.svc.traced=running`、CNE PID `3861` (`10119`)、`debug.stagefright.ccodec=4`（26 條 `c2.qti.*`）、`mDefaultDozeBrightness=0.062992126`、`FingerprintProvider/defaultHIDL` `HAL deaths: 0`、SIM1 `IN_SERVICE`（`isNrAvailable=true`）、0 新 tombstone、0 新 ANR。
+  - **Fix 7 核心生態即時生效 PASS**：`com.oplus.romupdate`（`RomUpdate`）、`com.heytap.vip`（`KeKeUserCenter`）、`com.nearme.instant.card`（`CardService`）、`com.heytap.market` 全部已註冊；7/7 `del-app` APK 全部於 `/my_stock/del-app/` 就位（0/7 已裝於 user 0，待用戶授權補裝）。
+  - **TASK-9（`DmtpClient` `radio` AVC）實機 PASS**：原本 15,989× → **dmesg `0` 筆**、`DmtpClient` 僅 1 筆啟動記錄。
+  - **TASK-B / F（`OplusBatteryService` & `TheiaUtil` NPE）實機大幅清零 PASS**：`getIChargerService fail` 由 20,760× → 僅 1 筆（末 2000 行）；`wirelessEnable is null` 僅 1 筆；`ProjectManager` NPE 由 165×/8k 行 → 僅 1 筆（末 2000 行）。
+  - **TASK-E（`tcs3701` 自動亮度）實機活躍**：`0x33`/`0x34` 正常枚舉，`realTimeLux=136.0 finalLux=125.0`，`AutomaticBrightnessStrategy` 已由 `4570.802 -> 3873.9636` 動態調光（待用戶亮屏暗→亮→暗三輪目視確認）。
+  - **TASK-C（商店 DE 標籤待授權修復）**：`fix_market_de_selinux.py --check` 確認 12/12 舊標籤，貢獻全機 98.5% 剩餘 AVC（651× search + 76× getattr）與 96× `SharedPreferencesImpl` 報錯，待用戶授權執行 `--apply --confirm-relabel-market-de`。
+  - **實機發現留待 Fix 9 的 2 項殘餘**：
+    1. **TASK-1（Contacts `preInflate` `StackOverflowError`）**：`DarkMode_BackgroundMaxL_System=8.0` 已成功寫入，但 `20:28:50` / `20:29:02` `com.android.contacts` 仍出現 `StackOverflowError` → 尚有其他鍵值或 `lq6.c()` 取值分支未覆蓋，列為 Fix 9 跟進。
+    2. **TASK-D（`AEC.AudioxService` 3 秒重建 `41f6c0f4-...`）**：保留 `audioeffect_support` 並註解 `audiox_support`/`effect.combined` 後，`AudioxService` 仍每 3 秒重建 `AudioxEffect`（末 2000 行 14 次），主因 `BootCompletedReceiver` 亦直接讀取 `ro.oplus.audio.effect.type=audiox_merge`，列為 Fix 9 跟進。
 
 ## Fix 8 Final 額外整合（基於 Fix 8 `6089d3d`）
 
